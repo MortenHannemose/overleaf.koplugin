@@ -85,7 +85,7 @@ the wrong text in a changed PDF, so updating:
 - offers to send unsent notes first,
 - removes highlights that were already sent to Overleaf.
 
-**Main LaTeX file** chooses which `.tex` file the reader builds, for
+**Settings → Main LaTeX file** (while the PDF is open) chooses which `.tex` file the reader builds, for
 example a single-column version that reads better on a small screen. By
 default it builds the same file as the Overleaf editor. The choice is kept
 on the reader only and does not change the project on Overleaf. Choosing a
@@ -155,12 +155,12 @@ email with it. It is also saved as a text file next to the PDF. Without a
 connection to Overleaf the list gives page numbers only, and the reader says
 why.
 
-**List comments** lists the project's open comments in page order. Opening one
+**Comments → List comments** lists the project's open comments in page order. Opening one
 shows the thread; **Show on p. N** turns to that page and marks the commented
 words; you can also reply or resolve. Overleaf shows comments only to
-collaborators, so this and **Import Overleaf comments to PDF** need your account.
+collaborators, so this and **Comments → Import Overleaf comments to PDF** need your account.
 
-**Import Overleaf comments to PDF** downloads collaborators' open comments and shows them on the PDF itself,
+**Comments → Import Overleaf comments to PDF** downloads collaborators' open comments and shows them on the PDF itself,
 as normal highlighted notes; tap one to read the thread. To fetch them
 every time a PDF is downloaded or updated, turn on **Settings → Import Overleaf
 comments when downloading a PDF**. Fetching reads the LaTeX files that have

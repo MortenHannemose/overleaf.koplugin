@@ -658,14 +658,6 @@ function Overleaf:menuItems()
             text = _("Update this PDF"),
             callback = function() self:download(project_id) end,
         })
-        table.insert(items, {
-            text_func = function()
-                return T(_("Main LaTeX file: %1"), self:mainFile(project_id) or _("as on Overleaf"))
-            end,
-            help_text = _("The file this reader builds. Choosing one here does not change the project on Overleaf."),
-            keep_menu_open = false,
-            callback = function() self:chooseMainFile(project_id) end,
-        })
         if self:read("account") then
             table.insert(items, {
                 text_func = function()
@@ -683,15 +675,20 @@ function Overleaf:menuItems()
             callback = function() self:exportNotes(project_id) end,
         })
         table.insert(items, {
-            text = _("List comments"),
-            help_text = _("Lists all open comments of the project, including those that could not be added to the PDF. Open one to reply, resolve or turn to its page."),
-            callback = function() self:showComments(project_id) end,
-        })
-        table.insert(items, {
-            text = _("Import Overleaf comments to PDF"),
-            help_text = _("Downloads the project's open comments from Overleaf and shows them on this PDF as notes. Tap one to read it."),
+            text = _("Comments"),
             separator = true,
-            callback = function() self:getComments(project_id) end,
+            sub_item_table = {
+                {
+                    text = _("List comments"),
+                    help_text = _("Lists all open comments of the project, including those that could not be added to the PDF. Open one to reply, resolve or turn to its page."),
+                    callback = function() self:showComments(project_id) end,
+                },
+                {
+                    text = _("Import Overleaf comments to PDF"),
+                    help_text = _("Downloads the project's open comments from Overleaf and shows them on this PDF as notes. Tap one to read it."),
+                    callback = function() self:getComments(project_id) end,
+                },
+            },
         })
     end
     table.insert(items, {
@@ -700,46 +697,62 @@ function Overleaf:menuItems()
     })
     table.insert(items, {
         text = _("Settings"),
-        sub_item_table = {
-            {
-                text = _("Send notes automatically"),
-                help_text = _("Sends each note in the background as soon as you save it, if Wi-Fi is on, so you can keep reading. Changing a sent note changes the comment on Overleaf too."),
-                checked_func = function() return self:read("auto_send") == true end,
-                callback = function()
-                    self:save("auto_send", not self:read("auto_send"))
-                end,
-            },
-            {
-                text = _("Import Overleaf comments when downloading a PDF"),
-                help_text = _("After each download or update, also downloads the project's open comments from Overleaf and shows them on the PDF, like Import Overleaf comments to PDF. This can take a while on large projects; tap the progress message to stop."),
-                checked_func = function() return self:read("auto_comments") == true end,
-                callback = function()
-                    self:save("auto_comments", self:read("auto_comments") ~= true)
-                end,
-            },
-            {
-                text = _("Ask to send notes when closing a PDF"),
-                checked_func = function() return self:read("ask_on_close") ~= false end,
-                callback = function()
-                    self:save("ask_on_close", self:read("ask_on_close") == false)
-                end,
-            },
-            {
-                text_func = function()
-                    return T(_("Download folder: %1"), filemanagerutil.abbreviate(self:downloadDir()))
-                end,
-                keep_menu_open = true,
-                callback = function(touchmenu_instance)
-                    require("ui/downloadmgr"):new{
-                        onConfirm = function(path)
-                            self:save("download_dir", path)
-                            if touchmenu_instance then touchmenu_instance:updateItems() end
-                        end,
-                    }:chooseDir(self:downloadDir())
-                end,
-            },
-        },
+        sub_item_table_func = function() return self:settingsMenuItems(project_id) end,
     })
+    return items
+end
+
+--- @param project_id the open PDF's project, if any
+function Overleaf:settingsMenuItems(project_id)
+    local items = {
+        {
+            text = _("Send notes automatically"),
+            help_text = _("Sends each note in the background as soon as you save it, if Wi-Fi is on, so you can keep reading. Changing a sent note changes the comment on Overleaf too."),
+            checked_func = function() return self:read("auto_send") == true end,
+            callback = function()
+                self:save("auto_send", not self:read("auto_send"))
+            end,
+        },
+        {
+            text = _("Import Overleaf comments when downloading a PDF"),
+            help_text = _("After each download or update, also downloads the project's open comments from Overleaf and shows them on the PDF, like Import Overleaf comments to PDF. This can take a while on large projects; tap the progress message to stop."),
+            checked_func = function() return self:read("auto_comments") == true end,
+            callback = function()
+                self:save("auto_comments", self:read("auto_comments") ~= true)
+            end,
+        },
+        {
+            text = _("Ask to send notes when closing a PDF"),
+            checked_func = function() return self:read("ask_on_close") ~= false end,
+            callback = function()
+                self:save("ask_on_close", self:read("ask_on_close") == false)
+            end,
+        },
+        {
+            text_func = function()
+                return T(_("Download folder: %1"), filemanagerutil.abbreviate(self:downloadDir()))
+            end,
+            keep_menu_open = true,
+            callback = function(touchmenu_instance)
+                require("ui/downloadmgr"):new{
+                    onConfirm = function(path)
+                        self:save("download_dir", path)
+                        if touchmenu_instance then touchmenu_instance:updateItems() end
+                    end,
+                }:chooseDir(self:downloadDir())
+            end,
+        },
+    }
+    if project_id then
+        table.insert(items, {
+            text_func = function()
+                return T(_("Main LaTeX file: %1"), self:mainFile(project_id) or _("as on Overleaf"))
+            end,
+            help_text = _("The file this reader builds. Choosing one here does not change the project on Overleaf."),
+            keep_menu_open = false,
+            callback = function() self:chooseMainFile(project_id) end,
+        })
+    end
     return items
 end
 
@@ -1900,8 +1913,8 @@ function Overleaf:getComments(project_id)
         end
         local text = T(N_("Showing 1 comment from Overleaf.", "Showing %1 comments from Overleaf.", placed), placed)
         if missed > 0 then
-            text = text .. "\n\n" .. T(N_("1 comment could not be added: its text was not found on the page (for example a formula, figure or reference, or text that changed since this PDF). It is under List comments.",
-                "%1 comments could not be added: their text was not found on the page (for example a formula, figure or reference, or text that changed since this PDF). They are under List comments.", missed), missed)
+            text = text .. "\n\n" .. T(N_("1 comment could not be added: its text was not found on the page (for example a formula, figure or reference, or text that changed since this PDF). It is under Comments → List comments.",
+                "%1 comments could not be added: their text was not found on the page (for example a formula, figure or reference, or text that changed since this PDF). They are under Comments → List comments.", missed), missed)
         end
         notify(text)
     end)

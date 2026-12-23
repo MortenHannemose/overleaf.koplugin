@@ -101,6 +101,15 @@ p=listed("offline"); runLater(); check("failed refresh in the title", #shown==1 
 p=listed("expired"); runLater(); check("list open: login ended reported", #shown==2 and shown[2].text:find("login has ended",1,true))
 p=listed("expired"); ui:close(shown[1]); runLater(); check("list closed: silent", #shown==1 and store.account.ended==true)
 p=fresh{reply="ok"}; p:showProjects(); check("first time loads the list", #shown==1 and shown[1].kind=="menu" and #shown[1].item_table==1)
+-- The menu, with and without an Overleaf PDF open
+local function names(items) local t={}; for i,x in ipairs(items) do t[i]=(x.text or x.text_func()):gsub("[:(].*",""):gsub(" $","") end; return table.concat(t,", ") end
+p=fresh(); local items=p:menuItems()
+check("menu: "..names(items), names(items)=="Projects, Update this PDF, Send notes to Overleaf, Export notes, Comments, Connect, Settings")
+check("comments menu", names(items[5].sub_item_table)=="List comments, Import Overleaf comments to PDF")
+p.downloadDir=function() return "x" end
+check("main file in settings", names(items[7].sub_item_table_func()):find("Download folder, Main LaTeX file",1,true))
+p.ui.document=nil; items=p:menuItems(); check("menu without PDF", names(items)=="Projects, Connect, Settings")
+check("no main file without PDF", not names(items[3].sub_item_table_func()):find("Main LaTeX",1,true))
 -- Falling back to the PDF's own text says why
 local function last() return shown[#shown] or {} end
 p=fresh(); pcall(p.suggestEdit, p, {}, "word")
