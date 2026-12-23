@@ -141,6 +141,12 @@ function M.parseCredential(text)
         return { kind = "cookie", value = value }
     end
 
+    -- The whole row copied from the browser's list of cookies.
+    value = cleaned:match("overleaf_session2[\"']?[:%s]+[\"']?(s[%%:][^;%s\"']+)")
+    if value then
+        return { kind = "cookie", value = value:match("^s:") and M.urlEncode(value) or value }
+    end
+
     local project_id, token = cleaned:match("/project/(%x+)/share#(%x+)")
     if project_id then
         return { kind = "link", project_id = project_id, token = token }

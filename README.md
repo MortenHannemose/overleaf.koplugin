@@ -36,12 +36,16 @@ QR code and an address, and serves a page there while the screen is open.
   uses reCAPTCHA, and many people log in with Google or their institution.
   So the reader uses a copy of your browser's login cookie, and phone
   browsers cannot show that. Open the address on a computer instead; the page
-  walks you through it:
+  shows the steps for the browser you use:
   1. Log in to overleaf.com in a private window.
-  2. Open the developer tools, choose *Network*, reload, right-click the
-     first request and choose *Copy as cURL*.
+  2. Open the developer tools (F12, or Cmd+Option+I on a Mac) and choose
+     *Application* (Chrome, Edge) or *Storage* (Firefox, Safari). Under
+     *Cookies → https://www.overleaf.com*, copy the value of
+     `overleaf_session2`.
   3. Paste it on the page and send it.
   4. Close the private window without logging out.
+
+  *Copy as cURL* on a request to overleaf.com in the *Network* tab works too.
 
   The private window gives the reader its own login, which logging out in
   your normal browser does not end.
@@ -189,6 +193,7 @@ KOReader:
 - `ol/anchor.lua`: finds PDF text in the LaTeX source
 - `ol/feedback.lua`: turns notes into comments and edits
 - `ol/comments.lua`: loads existing comments and finds them in the PDF
+- `ol/browser.lua`: how to copy the login cookie in each browser
 - `ol/pairing.lua`: the QR code and local web page, for connecting and for exporting notes
 - `ol/notes.lua`: which highlights are notes, and which still have to be sent
 - `main.lua`: menu, gestures and stored settings; adds the methods from `ol/app/`:

@@ -29,6 +29,7 @@ local VerticalGroup = require("ui/widget/verticalgroup")
 local VerticalSpan = require("ui/widget/verticalspan")
 local logger = require("logger")
 local socket = require("socket")
+local Browser = require("ol/browser")
 local util = require("ol/util")
 local _ = require("gettext")
 local Screen = Device.screen
@@ -81,21 +82,11 @@ turns on link sharing and copies the <i>view</i> link.</p>
 
 <h3>Your Overleaf account (needs a computer, once)</h3>
 <p>To send comments and suggested edits, the reader needs a copy of your Overleaf
-login. Phones cannot show it, so open this page on a computer:
+login cookie. Phones cannot show it, so open this page on a computer:
 <code>{{url}}</code></p>
-<ol>
-<li>Open a private window (Chrome, Edge: Ctrl+Shift+N; Firefox: Ctrl+Shift+P;
-Mac: Cmd instead of Ctrl) and log in to overleaf.com there, also with Google
-or your institution. A separate login keeps the reader connected when you log
-out in your normal browser.</li>
-<li>Open the developer tools: F12, or Cmd+Option+I on a Mac. In Safari, first
-turn on <i>Settings &rarr; Advanced &rarr; Show features for web developers</i>.</li>
-<li>Choose the <i>Network</i> tab and reload the page.</li>
-<li>Right-click the first row, <i>www.overleaf.com</i>, and choose
-<i>Copy &rarr; Copy as cURL</i> (Firefox: <i>Copy Value &rarr; Copy as cURL</i>).</li>
-<li>Paste it in the box above and send it. Only the login cookie in it is used.</li>
-<li>Close the private window. Do not log out there: that would disconnect the reader too.</li>
-</ol>
+{{steps}}
+<p class="small">The private window gives the reader its own login, so it stays connected when
+you log out in your normal browser.</p>
 <p class="small">The reader stays logged in as long as it reaches Overleaf at least
 every 5 days; it does so whenever its Wi-Fi is on. The login gives full access to your
 Overleaf account and is sent to the reader unencrypted, so only do this on a network
@@ -227,7 +218,7 @@ local function respond(server, client, status, content, content_type)
 end
 
 --- Serves pages under a random key while a screen shows their address.
--- @param handler function(method, path, body, url, key) returning
+-- @param handler function(method, path, body, url, key, user_agent) returning
 --   status, content [, content_type, finished];
 --   `path` is the part after the key ("/" for the page itself).
 --   When `finished` is true, the screen closes after the answer is sent.
@@ -278,7 +269,8 @@ local function serve(handler, intro, outro, on_close)
                     return respond(server, client, "400 Bad Request", "Bad request", "text/plain")
                 end
             end
-            local status, content, content_type, finished = handler(method, path == "" and "/" or path, body, url, key)
+            local status, content, content_type, finished = handler(method, path == "" and "/" or path, body, url, key,
+                data:match("\n[Uu][Ss][Ee][Rr]%-[Aa][Gg][Ee][Nn][Tt]:[ \t]*([^\r\n]*)"))
             respond(server, client, status, content, content_type)
             if finished then
                 UIManager:nextTick(function() UIManager:close(screen) end)
@@ -320,9 +312,13 @@ end
 -- @return true, or nil + error message when the page cannot start
 function Pairing:start(on_submit, on_done)
     local outcome
-    return serve(function(method, path, body, url, key)
+    return serve(function(method, path, body, url, key, user_agent)
+        local function connectPage(msg)
+            return "200 OK", htmlPage(fill(CONNECT, { key = key, url = util.htmlEscape(url),
+                msg = msg, steps = Browser.loginSteps(user_agent) }))
+        end
         if method == "GET" and path == "/" then
-            return "200 OK", htmlPage(fill(CONNECT, { key = key, url = util.htmlEscape(url) }))
+            return connectPage()
         end
         -- The form is posted, so the cookie does not end up in the browser's
         -- history or in KOReader's log of request lines.
@@ -336,7 +332,7 @@ function Pairing:start(on_submit, on_done)
         local ok, message = on_submit(util.urlDecode(value))
         local note = '<div class="msg">' .. util.htmlEscape(message) .. "</div>"
         if not ok then
-            return "200 OK", htmlPage(fill(CONNECT, { key = key, url = util.htmlEscape(url), msg = note }))
+            return connectPage(note)
         end
         outcome = { ok = true, message = message }
         return "200 OK", htmlPage(fill(DONE, { msg = note })), nil, true
