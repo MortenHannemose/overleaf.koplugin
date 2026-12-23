@@ -14,7 +14,9 @@ local ui = { show=function(_,w) shown[#shown+1]=w end, nextTick=function(_,f) f(
   scheduleIn=function(_,_t,f) if later then later[#later+1]=f else f() end end,
   close=function(_,w) if w.onCloseWidget then w:onCloseWidget() end if w.dismiss_callback then w.dismiss_callback() end end, setDirty=function() end, forceRePaint=function() end }
 local store
+local registered = {}
 local mods = {
+ dispatcher={ registerAction=function(_,name,o) registered[name]=o end },
  gettext=gettext, ["ui/uimanager"]=ui, ["ui/widget/confirmbox"]=widget("confirm"), ["ui/widget/infomessage"]=widget("info"),
  ["ui/network/manager"]={ isOnline=function() return online end, isConnected=function() return online end, runWhenOnline=function(_,f) f() end },
  ["ui/trapper"]={ wrap=function(_,f) coroutine.wrap(f)() end, info=function() return true end, clear=function() end, reset=function() end, setPausedText=function() end },
@@ -110,6 +112,13 @@ p.downloadDir=function() return "x" end
 check("main file in settings", names(items[7].sub_item_table_func()):find("Download folder, Main LaTeX file",1,true))
 p.ui.document=nil; items=p:menuItems(); check("menu without PDF", names(items)=="Projects, Connect, Settings")
 check("no main file without PDF", not names(items[3].sub_item_table_func()):find("Main LaTeX",1,true))
+-- Gestures
+p=fresh(); p:onDispatcherRegisterActions()
+local calls={}; for _,m in ipairs{"showProjects","sendNotes","download","showComments","getComments","exportNotes"} do p[m]=function(_,id) calls[#calls+1]=m..":"..tostring(id) end end
+for _,g in ipairs{"projects","send_notes","update_pdf","comments","get_comments","export_notes"} do
+  local o=registered["overleaf_"..g]; check("gesture "..g, p["on"..o.event](p)==true and (o.general==true)==(g=="projects") and (o.reader==true)==(g~="projects")) end
+check("gestures call", table.concat(calls," ")=="showProjects:nil sendNotes:p download:p showComments:p getComments:p exportNotes:p")
+p.ui.document=nil; calls={}; p:onOverleafSendNotes(); check("gesture without project", #calls==0 and #shown==1)
 -- Falling back to the PDF's own text says why
 local function last() return shown[#shown] or {} end
 p=fresh(); pcall(p.suggestEdit, p, {}, "word")

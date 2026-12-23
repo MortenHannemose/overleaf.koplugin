@@ -64,71 +64,48 @@ function Overleaf:init()
     UIManager:nextTick(function() self:offerToSendAfterClose() end)
 end
 
+-- Gestures ---------------------------------------------------------------------
+
+--- Actions for KOReader's gesture settings. The names are stored there, so
+-- they must not change. All but the first are for the open PDF's project.
+local ACTIONS = {
+    { name = "overleaf_projects", event = "OverleafProjects", title = _("Overleaf projects"),
+        general = true, run = function(self) self:showProjects() end },
+    { name = "overleaf_send_notes", event = "OverleafSendNotes", title = _("Send notes to Overleaf"),
+        run = function(self, project_id)
+            if #self:pendingNotes() == 0 then
+                notify(_("No unsent notes on this PDF."), 2)
+            else
+                self:sendNotes(project_id)
+            end
+        end },
+    { name = "overleaf_update_pdf", event = "OverleafUpdatePdf", title = _("Update Overleaf PDF"),
+        run = function(self, project_id) self:download(project_id) end },
+    { name = "overleaf_comments", event = "OverleafShowComments", title = _("List Overleaf comments"),
+        run = function(self, project_id) self:showComments(project_id) end },
+    { name = "overleaf_get_comments", event = "OverleafGetComments", title = _("Import Overleaf comments to PDF"),
+        run = function(self, project_id) self:getComments(project_id) end },
+    { name = "overleaf_export_notes", event = "OverleafExportNotes", title = _("Export notes on Overleaf PDF"),
+        run = function(self, project_id) self:exportNotes(project_id) end },
+}
+
 function Overleaf:onDispatcherRegisterActions()
-    Dispatcher:registerAction("overleaf_projects", { category = "none", event = "OverleafProjects",
-        title = _("Overleaf projects"), general = true })
-    Dispatcher:registerAction("overleaf_send_notes", { category = "none", event = "OverleafSendNotes",
-        title = _("Send notes to Overleaf"), reader = true })
-    Dispatcher:registerAction("overleaf_update_pdf", { category = "none", event = "OverleafUpdatePdf",
-        title = _("Update Overleaf PDF"), reader = true })
-    Dispatcher:registerAction("overleaf_comments", { category = "none", event = "OverleafShowComments",
-        title = _("List Overleaf comments"), reader = true })
-    Dispatcher:registerAction("overleaf_get_comments", { category = "none", event = "OverleafGetComments",
-        title = _("Import Overleaf comments to PDF"), reader = true })
-    Dispatcher:registerAction("overleaf_export_notes", { category = "none", event = "OverleafExportNotes",
-        title = _("Export notes on Overleaf PDF"), reader = true })
-end
-
-function Overleaf:onOverleafGetComments()
-    local project_id = self:requireProject()
-    if project_id then self:getComments(project_id) end
-    return true
-end
-
-function Overleaf:onOverleafExportNotes()
-    local project_id = self:requireProject()
-    if project_id then self:exportNotes(project_id) end
-    return true
-end
-
-function Overleaf:onOverleafProjects()
-    self:showProjects()
-    return true
-end
-
---- The open document's project, or nil after telling the user there is none.
-function Overleaf:requireProject()
-    local project_id = self:currentProject()
-    if not project_id then
-        UIManager:show(InfoMessage:new{
-            text = _("This document was not downloaded from Overleaf. Open it from Overleaf → Projects."),
-            timeout = 3,
-        })
+    for _i, action in ipairs(ACTIONS) do
+        Dispatcher:registerAction(action.name, { category = "none", event = action.event,
+            title = action.title, general = action.general, reader = not action.general or nil })
     end
-    return project_id
 end
 
-function Overleaf:onOverleafSendNotes()
-    local project_id = self:requireProject()
-    if not project_id then return true end
-    if #self:pendingNotes() == 0 then
-        UIManager:show(InfoMessage:new{ text = _("No unsent notes on this PDF."), timeout = 2 })
+for _i, action in ipairs(ACTIONS) do
+    Overleaf["on" .. action.event] = function(self)
+        local project_id = not action.general and self:currentProject()
+        if action.general or project_id then
+            action.run(self, project_id)
+        else
+            notify(_("This document was not downloaded from Overleaf. Open it from Overleaf → Projects."), 3)
+        end
         return true
     end
-    self:sendNotes(project_id)
-    return true
-end
-
-function Overleaf:onOverleafUpdatePdf()
-    local project_id = self:requireProject()
-    if project_id then self:download(project_id) end
-    return true
-end
-
-function Overleaf:onOverleafShowComments()
-    local project_id = self:requireProject()
-    if project_id then self:showComments(project_id) end
-    return true
 end
 
 -- Stored state ---------------------------------------------------------------
