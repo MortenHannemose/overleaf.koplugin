@@ -50,6 +50,7 @@ local mods = {
    function s:listProjects() if reply=="ok" then return {{id="p",name="n",updated="new"}} end; return nil,"err" end
    function s:postMessage() if reply=="ok" then return {} end return nil,"no answer" end
    s.resolveThread=s.postMessage
+   function s:requestJson() return nil,"offline" end
    function s:compile() if reply=="ok" then return {build="b2",pdf_url="u",size=1} end return nil,"no pdf" end
    function s:download() return true end
    function s:openSharedProject() return nil,"bad link" end
@@ -184,6 +185,17 @@ check("word: older KOReader", press("lookup")=="menu")
 check("word: turned off", press("lookupDictWord",false)=="dictionary1")
 check("word: other documents", press("lookupDictWord",nil,"/x/book.pdf")=="dictionary1")
 check("word: scanned page", press("lookupDictWord",nil,nil,"")=="dictionary1")
+-- Updates
+local offered={version="9.0",tag="v9.0",notes="Faster."}
+local installed; local Up=require("ol/updater"); Up.latest=function() return offered end; Up.install=function(_,r) installed=r.tag; return installed~="v0" or nil,"broken" end
+p=fresh{reply="expired"}; store.account.ended=true; p:onNetworkConnected()
+check("weekly check is silent", #shown==0 and p:availableUpdate()=="9.0" and store.account.ended==true)
+items=p:menuItems(); check("update in the menu", items[#items].text:find("9.0",1,true)); offered={version="9.1",tag="v9.1",notes=""}
+p:onNetworkConnected(); check("not again within a week", p:availableUpdate()=="9.0")
+p=fresh(); store.account=nil; p:checkForUpdateQuietly(); check("works without an account", p:availableUpdate()=="9.1")
+p=fresh(); store.check_updates=false; p:checkForUpdateQuietly(); check("can be turned off", store.update==nil)
+p:checkForUpdate(); check("asks before installing", last().kind=="confirm" and installed==nil); last().ok_callback(); check("then installs", installed=="v9.1")
+offered={version="0.1",tag="v0.1",notes=""}; p=fresh(); p:checkForUpdate(); check("newest already", last().text:find("newest version",1,true))
 -- Nothing connected
 p=fresh(); store.account=nil; local paired; p.pair=function() paired=true end; p:showProjects(); last().ok_callback(); check("offers to connect", paired)
 -- Falling back to the PDF's own text says why

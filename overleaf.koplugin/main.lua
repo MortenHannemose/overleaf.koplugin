@@ -16,6 +16,7 @@ local ffiutil = require("ffi/util")
 local T = ffiutil.template
 local _ = require("gettext")
 
+local VERSION = require("ol/version")
 local Widgets = require("ol/app/widgets")
 local notify = Widgets.notify
 
@@ -25,7 +26,7 @@ local Overleaf = WidgetContainer:extend{
 }
 
 -- The rest of the methods, by subject.
-for _i, part in ipairs({ "session", "projects", "notes", "comments" }) do
+for _i, part in ipairs({ "session", "projects", "notes", "comments", "update" }) do
     for name, method in pairs(require("ol/app/" .. part)) do
         Overleaf[name] = method
     end
@@ -108,6 +109,8 @@ end
 -- auto_send: true to send notes in the background when saved, if Wi-Fi is on
 -- auto_comments: true to show Overleaf comments on downloaded PDFs
 -- menu_on_word: false to open the dictionary for a single word, as in other PDFs
+-- update:   { checked, version }          when a new version was last looked for, and the newest
+-- check_updates: false to look for new versions only when asked
 -- download_dir: where new PDFs are saved, if not the default
 --
 -- On highlights, the plugin adds:
@@ -226,6 +229,12 @@ function Overleaf:menuItems()
         text = _("Settings"),
         sub_item_table_func = function() return self:settingsMenuItems(project_id) end,
     })
+    if self:availableUpdate() then
+        table.insert(items, {
+            text = T(_("New version of this plugin: %1"), self:availableUpdate()),
+            callback = function() self:checkForUpdate() end,
+        })
+    end
     return items
 end
 
@@ -262,6 +271,18 @@ function Overleaf:settingsMenuItems(project_id)
             callback = function()
                 self:save("menu_on_word", self:read("menu_on_word") == false)
             end,
+        },
+        {
+            text = _("Look for new versions every week"),
+            help_text = _("Asks GitHub when Wi-Fi is on. A new version is only mentioned in the Overleaf menu, and only installed when you say so."),
+            checked_func = function() return self:read("check_updates") ~= false end,
+            callback = function()
+                self:save("check_updates", self:read("check_updates") == false)
+            end,
+        },
+        {
+            text = T(_("Check for updates (this is version %1)"), VERSION),
+            callback = function() self:checkForUpdate() end,
         },
         {
             text_func = function()

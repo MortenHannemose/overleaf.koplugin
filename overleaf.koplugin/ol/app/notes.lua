@@ -661,6 +661,7 @@ function Overleaf:onNetworkConnected()
             self:autoSend()
             -- After renewLogin(), so as not to offer it when the login has ended.
             if not was_busy then self:offerToSendOnConnect() end
+            self:checkForUpdateQuietly()
         end)
     end)
 end

@@ -12,6 +12,15 @@ Copy the `overleaf.koplugin` folder into KOReader's `plugins` folder on the
 device (on a Kindle: `koreader/plugins/`), then restart KOReader. The plugin
 appears under **Tools → Overleaf** in the top menu.
 
+## Updating
+
+**Overleaf → Settings → Check for updates** gets the newest release from
+GitHub, after showing what is new. Every file is checked before the old version
+is replaced, and the old version is kept next to it as `overleaf.koplugin.old`.
+KOReader then has to restart. Once a week the plugin looks for a new version by
+itself when Wi-Fi is on; it only says so in the Overleaf menu, and this can be
+turned off in the same settings.
+
 ## Connecting
 
 There are two ways to connect. You can use either one or both.
@@ -203,11 +212,13 @@ KOReader:
 - `ol/browser.lua`: how to copy the login cookie in each browser
 - `ol/pairing.lua`: the QR code and local web page, for connecting and for exporting notes
 - `ol/notes.lua`: which highlights are notes, and which still have to be sent
+- `ol/updater.lua`: finds and installs new releases of the plugin
 - `main.lua`: menu, gestures and stored settings; adds the methods from `ol/app/`:
   - `session.lua`: the account and sharing links, and running network jobs
   - `projects.lua`: project list, compiling and downloading
   - `notes.lua`: making, sending and exporting notes
   - `comments.lua`: showing comments from Overleaf
+  - `update.lua`: updating the plugin
   - `widgets.lua`: small UI helpers
 
 Tests run with the `luajit` that ships with KOReader's Linux build, from
@@ -220,6 +231,10 @@ KOReader's directory:
 # Writes to the project. Use a throwaway project:
 ./luajit /path/to/repo/tests/live_write.lua /path/to/repo cookie.txt <project-id>
 ```
+
+To release a version, set it in `overleaf.koplugin/ol/version.lua`, commit and push,
+then run `gh release create v<version> --notes "<what is new>"`. Readers show the
+notes before updating.
 
 ## Known limitations
 

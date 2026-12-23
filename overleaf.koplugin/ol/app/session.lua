@@ -244,8 +244,9 @@ end
 --   JSON, or nil + message
 -- @param on_done function(result, message, whether the login has ended),
 --   not called when this screen was closed meanwhile
-function Overleaf:inSubprocess(action, on_done)
-    local session = self:accountSession()
+-- @param without_account true to use an empty session, and keep nothing of it
+function Overleaf:inSubprocess(action, on_done, without_account)
+    local session = without_account and Session:new{} or self:accountSession()
     local account, cookie = session.state, session.state.cookie
 
     local function run()
@@ -258,6 +259,7 @@ function Overleaf:inSubprocess(action, on_done)
         if self.closed then return end
         local answer = olutil.jsonDecode(text)
         if not answer then return on_done(nil, "no answer") end
+        if without_account then return on_done(answer.result, answer.err) end
         -- Not when the account was removed or replaced meanwhile.
         if self:read("account") ~= account then return on_done(nil, "the account has changed") end
         -- Not when the cookie was renewed meanwhile.

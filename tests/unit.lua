@@ -422,5 +422,30 @@ eq("cookies changed", cookies.changed, true); eq("cookie header", cookies:cookie
 eq("own site", cookies:isOwnSite("https://www.overleaf.com/project"), true)
 eq("lookalike site", cookies:isOwnSite("https://www.overleaf.com.example/x"), false)
 
+-- Updates
+package.loaded["libs/libkoreader-lfs"] = package.loaded["libs/libkoreader-lfs"] or require("libs/libkoreader-lfs")
+local Updater = require("ol/updater")
+eq("newer", Updater.isNewer("v1.10.0", "1.9.3"), true); eq("same", Updater.isNewer("1.0", "1.0.0"), false); eq("older", Updater.isNewer("1.2", "1.10"), false)
+local root = os.tmpname(); os.remove(root); os.execute("mkdir -p " .. root .. "/p.koplugin")
+local folder = root .. "/p.koplugin"
+local function write(path, text) local f = assert(io.open(path, "w")); f:write(text); f:close() end
+local function read(path) local f = io.open(path); if not f then return nil end local text = f:read("*a"); f:close(); return text end
+write(folder .. "/main.lua", "return 1")
+local remote = { ["main.lua"] = "return 2", ["ol/a.lua"] = "return 3" }
+local tree = { { type = "blob", path = "README.md", size = 1, sha = "x" }, { type = "tree", path = "overleaf.koplugin/ol" } }
+for path, text in pairs(remote) do tree[#tree + 1] = { type = "blob", path = "overleaf.koplugin/" .. path, size = #text, sha = "sha:blob " .. #text .. "\0" .. text } end
+local fake = { requestJson = function() return { tree = tree } end,
+    request = function(_s, _m, url) local text = remote[url:match("/v2/overleaf%.koplugin/(.*)$")]; return text and 200 or 404, text or "" end }
+local tools = { sha1 = function(text) return "sha:" .. text end, purge = function(path) os.execute("rm -r " .. path) end }
+local function install() return Updater.install(fake, { tag = "v2" }, folder, tools) end
+remote["ol/a.lua"] = "return 4"; local done, why = install()
+eq("damaged file refused", done, nil); eq("damaged file named", why, "ol/a.lua did not arrive intact"); eq("still the old version", read(folder .. "/main.lua"), "return 1"); eq("nothing left over", read(folder .. ".new/main.lua"), nil)
+remote["ol/a.lua"] = "return 3"; eq("installed", install(), true)
+eq("new version in place", read(folder .. "/main.lua") .. read(folder .. "/ol/a.lua"), "return 2return 3"); eq("old version kept", read(folder .. ".old/main.lua"), "return 1")
+eq("installed again", install(), true)
+tree[#tree + 1] = { type = "blob", path = "overleaf.koplugin/../evil.lua", size = 1, sha = "x" }
+eq("no files outside the folder", install(), nil)
+os.execute("rm -r " .. root)
+
 print(string.format("%d checks, %d failed", count, failures))
 os.exit(failures == 0 and 0 or 1)
