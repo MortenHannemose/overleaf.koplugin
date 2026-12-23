@@ -399,6 +399,15 @@ function Overleaf:checkLoginEnded(session, key)
     return true
 end
 
+--- Why Overleaf could not be used, for things that carry on without it.
+-- Call from inside runOnline().
+function Overleaf:failureReason(session, key, err)
+    if self:checkLoginEnded(session, key) then
+        return _("your Overleaf login has ended; connect again under Overleaf → Connect")
+    end
+    return err
+end
+
 --- Runs action(session), keeps the session, and reports a failure with
 -- `message` (see reportFailure()). The error "cancelled" is not reported: the
 -- user stopped it.
@@ -1242,9 +1251,17 @@ function Overleaf:exportNotes(project_id)
         progress(_("Finding your notes in the LaTeX source…"))
         -- Where each note is in the source; false when that cannot be found.
         local located = {}
-        local session, key
-        if online then session, key = self:readerSession(project_id) end
-        local feedback = session and Feedback:open(session, project_id, true)
+        local session, key, feedback
+        local reason = _("there is no Wi-Fi connection")
+        if online then
+            session, key = self:readerSession(project_id)
+            reason = key -- the message, when there is no session
+        end
+        if session then
+            local err
+            feedback, err = Feedback:open(session, project_id, true)
+            reason = not feedback and self:failureReason(session, key, err) or nil
+        end
         if feedback then
             local hintFor = self:hintFinder(session, project_id, record)
             for index, item in ipairs(items) do
@@ -1263,6 +1280,9 @@ function Overleaf:exportNotes(project_id)
         f:write(text)
         f:close()
         local saved = T(_("Saved as %1"), filemanagerutil.abbreviate(path))
+        if reason then
+            saved = saved .. "\n\n" .. T(_("Without the places in the LaTeX source: %1."), reason)
+        end
         if not require("ol/pairing"):share(T(_("Notes on \"%1\""), name), text, filename, saved) then
             notify(saved)
         end
@@ -1316,30 +1336,36 @@ function Overleaf:suggestEdit(highlight, selected)
     local project_id = self:currentProject()
     local session = self:accountSession()
     if not (project_id and session and NetworkMgr:isConnected()) then
-        self:editSuggestion(highlight, selected)
+        -- Without an account, editing the source is never possible: say nothing.
+        self:editSuggestion(highlight, selected, nil, session and _("there is no Wi-Fi connection"))
         return
     end
     self:runOnline(function(progress)
         progress(_("Getting the LaTeX source…"))
         local record = (self:read("projects") or {})[project_id] or {}
-        local source
-        local feedback = Feedback:open(session, project_id, true)
+        local source, reason
+        local feedback, err = Feedback:open(session, project_id, true)
         if feedback then
-            source = feedback:source(selected, self:hintFinder(session, project_id, record)(highlight.selected_text))
+            source, reason = feedback:source(selected, self:hintFinder(session, project_id, record)(highlight.selected_text))
             feedback:close()
+        else
+            reason = self:failureReason(session, "account", err)
         end
         self:keepSession(session, "account")
         Trapper:clear()
-        UIManager:nextTick(function() self:editSuggestion(highlight, selected, source) end)
+        UIManager:nextTick(function() self:editSuggestion(highlight, selected, source, reason) end)
     end)
 end
 
 --- @param source optional { file, line, text } from Feedback:source()
-function Overleaf:editSuggestion(highlight, selected, source)
+-- @param reason optional: why there is no source, shown to the user
+function Overleaf:editSuggestion(highlight, selected, source, reason)
     local original = source and source.text or selected
     local dialog
     dialog = InputDialog:new{
         title = source and _("Replace the LaTeX source with:") or _("Replace the selected text with:"),
+        description = not source and reason
+            and T(_("This is the text as shown in the PDF, not its LaTeX source: %1."), reason) or nil,
         input = original,
         allow_newline = source ~= nil,
         buttons = { {

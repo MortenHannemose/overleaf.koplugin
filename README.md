@@ -103,7 +103,7 @@ to all books, not just Overleaf PDFs.
   in the highlight menu, then type the replacement. With Wi-Fi on, you edit
   the passage's LaTeX source, so markup such as `\emph{…}` and math are kept
   and can be changed too; this takes a moment to fetch. Without Wi-Fi you
-  edit the text as shown in the PDF. For a single word, a long-press opens
+  edit the text as shown in the PDF, and the dialog says why. For a single word, a long-press opens
   the dictionary; **Suggest edit (Overleaf)** is there too.
 
 Notes stay on the reader until you send them with **Overleaf → Send notes to
@@ -152,7 +152,8 @@ LaTeX file and line it refers to (found the same way as above), the page,
 the highlighted text and your note or suggested replacement. The reader
 shows a QR code; on the phone you can copy the list, download it or start an
 email with it. It is also saved as a text file next to the PDF. Without a
-connection to Overleaf the list gives page numbers only.
+connection to Overleaf the list gives page numbers only, and the reader says
+why.
 
 **List comments** lists the project's open comments in page order. Opening one
 shows the thread; **Show on p. N** turns to that page and marks the commented

@@ -16,8 +16,11 @@ local mods = {
  ["ui/trapper"]={ wrap=function(_,f) coroutine.wrap(f)() end, info=function() return true end, clear=function() end, reset=function() end, setPausedText=function() end },
  ["ui/widget/container/widgetcontainer"]={ extend=function(_,o) o.__index=o; return o end },
  device={screen=any()}, ["ffi/util"]={ template=function(s,...) local a={...}; return (s:gsub("%%(%d)",function(i) return tostring(a[tonumber(i)]) end)) end },
+ ["ui/widget/inputdialog"]={ new=function(_,o) o.kind="input"; o.onShowKeyboard=function() end; return o end }, datastorage={ getSettingsDir=function() return "." end },
+ ["ol/pairing"]={ share=function(_,_t,_text,_f,remark) shown[#shown+1]={kind="share",text=remark} return true end },
+ ["apps/filemanager/filemanagerutil"]={ abbreviate=function(x) return x end },
  ["libs/libkoreader-lfs"]={ attributes=function() return "file" end },
- util={ arrayContains=function(t,x) for _,v in ipairs(t) do if v==x then return true end end end },
+ util={ getSafeFilename=function(x) return x end, cleanupSelectedText=function(x) return x end, arrayContains=function(t,x) for _,v in ipairs(t) do if v==x then return true end end end },
  ["ol/client"]={ new=function(_,state)
    local s={state=state,changed=false}
    function s:whoAmI()
@@ -58,4 +61,18 @@ p=fresh(); p:onNetworkConnected(); reply="offline"; p:onNetworkConnected(); chec
 p=fresh{auto=true,reply="offline"}; p:onAnnotationsModified({}); check("other autosend failures still shown", #shown==1 and shown[1].kind=="info")
 p=fresh(); store.account=nil; p:runOnline(function() p:projectSession("p") end)
 check("projectSession message", #shown==1 and shown[1].text=="This project is no longer connected.")
+-- Falling back to the PDF's own text says why
+local function last() return shown[#shown] or {} end
+p=fresh(); pcall(p.suggestEdit, p, {}, "word")
+check("suggest edit says login ended", last().kind=="input" and last().description:find("login has ended",1,true))
+p=fresh(); online=false; pcall(p.suggestEdit, p, {}, "word"); online=true
+check("suggest edit says no wifi", last().kind=="input" and last().description:find("no Wi-Fi",1,true))
+p=fresh{reply="offline"}; pcall(p.suggestEdit, p, {}, "word")
+check("suggest edit gives other reason", last().kind=="input" and last().description:find("no channel",1,true))
+local dir=os.tmpname(); os.remove(dir); os.execute("mkdir "..dir)
+p=fresh(); store.projects.p.file=dir.."/a.pdf"; p.ui.document.file=dir.."/a.pdf"; p:exportNotes("p")
+check("export says login ended", last().kind=="share" and last().text:find("login has ended",1,true))
+online=false; p:exportNotes("p"); online=true
+check("export says no wifi", last().kind=="share" and last().text:find("no Wi-Fi",1,true))
+os.remove(dir.."/n - notes.txt"); os.remove(dir)
 print(n.." checks, "..fails.." failed"); os.exit(fails==0 and 0 or 1)
