@@ -244,3 +244,8 @@ notes before updating.
 - Free-form editing of the LaTeX source is not supported, only replacing a
   highlighted passage.
 - Only overleaf.com is supported, not self-hosted Overleaf servers.
+
+## License
+
+Copyright (C) 2026 Morten Hannemose. Licensed under the
+[GNU Affero General Public License, version 3](LICENSE), like KOReader.
