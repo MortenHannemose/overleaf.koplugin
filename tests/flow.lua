@@ -3,6 +3,7 @@
 --   luajit <repo>/tests/flow.lua <repo>
 local repo = arg[1]
 package.path = repo .. "/overleaf.koplugin/?.lua;" .. package.path
+local fork_fails, meanwhile, pipe
 local shown, online, reply = {}, true, "expired"
 local function any() local t = {}; return setmetatable(t, {__index=function() return function() end end}) end
 local function widget(kind) return { new=function(_, o) o.kind=kind; return o end } end
@@ -15,7 +16,15 @@ local mods = {
  ["ui/network/manager"]={ isOnline=function() return online end, isConnected=function() return online end, runWhenOnline=function(_,f) f() end },
  ["ui/trapper"]={ wrap=function(_,f) coroutine.wrap(f)() end, info=function() return true end, clear=function() end, reset=function() end, setPausedText=function() end },
  ["ui/widget/container/widgetcontainer"]={ extend=function(_,o) o.__index=o; return o end },
- device={screen=any()}, ["ffi/util"]={ template=function(s,...) local a={...}; return (s:gsub("%%(%d)",function(i) return tostring(a[tonumber(i)]) end)) end },
+ device={screen=any()}, ["ffi/util"]={
+   runInSubProcess=function(f)
+     if fork_fails then return false,"no fork" end
+     f(1,1)
+     if meanwhile then meanwhile() end
+     return 1,1 end,
+   writeToFD=function(_,data) pipe=data end, readAllFromFD=function() return pipe end,
+   isSubProcessDone=function() return true end, terminateSubProcess=function() end,
+   template=function(s,...) local a={...}; return (s:gsub("%%(%d)",function(i) return tostring(a[tonumber(i)]) end)) end },
  ["ui/widget/inputdialog"]={ new=function(_,o) o.kind="input"; o.onShowKeyboard=function() end; return o end }, datastorage={ getSettingsDir=function() return "." end },
  ["ol/pairing"]={ share=function(_,_t,_text,_f,remark) shown[#shown+1]={kind="share",text=remark} return true end },
  ["apps/filemanager/filemanagerutil"]={ abbreviate=function(x) return x end },
@@ -25,6 +34,7 @@ local mods = {
    local s={state=state,changed=false}
    function s:whoAmI()
      if reply=="ok" then return {id=1,email="e"} end
+     if reply=="renewed" then state.cookie="b"; return {id=1,email="e"} end
      if reply=="expired" then self.expired=true end
      return nil,"failed" end
    function s:listProjects() if reply=="ok" then return {} end; return nil,"err" end
@@ -32,7 +42,7 @@ local mods = {
    return s end },
  ["ol/realtime"]={}, ["ol/comments"]={},
  ["ol/feedback"]={ open=function() return nil,"no channel" end },
- ["ol/util"]={ parseCredential=function() return {kind="cookie",value="new"} end },
+ ["ol/util"]={ jsonEncode=function(t) return t end, jsonDecode=function(t) return t end, parseCredential=function() return {kind="cookie",value="new"} end },
 }
 table.insert(package.searchers or package.loaders, 1, function(n)
   if mods[n] then return function() return mods[n] end end
@@ -61,6 +71,15 @@ p=fresh(); p:onNetworkConnected(); reply="offline"; p:onNetworkConnected(); chec
 p=fresh{auto=true,reply="offline"}; p:onAnnotationsModified({}); check("other autosend failures still shown", #shown==1 and shown[1].kind=="info")
 p=fresh(); store.account=nil; p:runOnline(function() p:projectSession("p") end)
 check("projectSession message", #shown==1 and shown[1].text=="This project is no longer connected.")
+-- The login check in a subprocess
+p=fresh{reply="renewed"}; p:onNetworkConnected(); check("renewed cookie kept", store.account.cookie=="b" and store.account.ended==nil)
+p=fresh(); fork_fails=true; p:onNetworkConnected(); check("works without a subprocess", store.account.ended==true and #shown==0)
+p=fresh{reply="renewed"}; p:onNetworkConnected(); fork_fails=false
+check("renewed without a subprocess", store.account.cookie=="b" and not p:accountSession().changed)
+p=fresh(); meanwhile=function() store.account={cookie="new"} end; p:onNetworkConnected()
+check("new account not touched", store.account.cookie=="new" and store.account.ended==nil)
+p=fresh(); meanwhile=function() p:onCloseWidget() end; p:onNetworkConnected(); meanwhile=nil
+check("nothing after closing", store.account.ended==nil and #shown==0)
 -- Falling back to the PDF's own text says why
 local function last() return shown[#shown] or {} end
 p=fresh(); pcall(p.suggestEdit, p, {}, "word")

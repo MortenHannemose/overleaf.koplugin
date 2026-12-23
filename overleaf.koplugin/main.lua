@@ -28,7 +28,8 @@ local logger = require("logger")
 local util = require("util")
 local Screen = require("device").screen
 local Size = require("ui/size")
-local T = require("ffi/util").template
+local ffiutil = require("ffi/util")
+local T = ffiutil.template
 local _ = require("gettext")
 local N_ = _.ngettext
 
@@ -434,12 +435,57 @@ end
 --- Overleaf ends a login after 5 days without use, and copying a new one
 -- needs a computer, so use it whenever Wi-Fi comes on. An ended login is
 -- only remembered here; the user hears of it when they next use the plugin.
-function Overleaf:renewLogin()
+-- Runs in a subprocess, so a slow connection does not hold up the reader.
+-- @param on_done function() called afterwards, unless this screen was closed
+function Overleaf:renewLogin(on_done)
     local session = self:accountSession()
-    if not session or self.busy then return end
-    if session:whoAmI(10) or session.expired then
-        self:keepSession(session, "account")
+    if not session or self.busy then return on_done() end
+    local account, cookie = session.state, session.state.cookie
+
+    local function check()
+        local own = Session:new{ cookie = cookie, gclb = account.gclb }
+        local ok = own:whoAmI(10) ~= nil
+        return olutil.jsonEncode({ ok = ok, expired = own.expired == true,
+            cookie = own.state.cookie, gclb = own.state.gclb })
     end
+    local function finish(answer)
+        if self.closed then return end
+        local result = olutil.jsonDecode(answer)
+        -- Not when the account was replaced, or its cookie renewed, meanwhile.
+        if result and (result.ok or result.expired)
+            and self:read("account") == account and account.cookie == cookie then
+            session.changed = result.cookie ~= account.cookie or result.gclb ~= account.gclb
+            account.cookie, account.gclb = result.cookie, result.gclb
+            session.expired = result.expired or nil
+            self:keepSession(session, "account")
+        end
+        on_done()
+    end
+
+    local pid, fd = ffiutil.runInSubProcess(function(_pid, child_fd)
+        ffiutil.writeToFD(child_fd, check(), true)
+    end, true)
+    if not pid then
+        logger.warn("Overleaf: could not start a subprocess:", fd)
+        return finish(check())
+    end
+    local polls = 0
+    local function poll()
+        if ffiutil.isSubProcessDone(pid) then
+            finish(ffiutil.readAllFromFD(fd)) -- also closes it
+            return
+        end
+        polls = polls + 1
+        if polls == 60 then ffiutil.terminateSubProcess(pid) end -- hangs
+        UIManager:scheduleIn(1, poll)
+    end
+    UIManager:scheduleIn(1, poll)
+end
+
+--- The reader or file manager this instance belongs to was closed; the next
+-- one has its own instance, whose settings must not be overwritten.
+function Overleaf:onCloseWidget()
+    self.closed = true
 end
 
 -- Notes on a document --------------------------------------------------------
@@ -1622,10 +1668,12 @@ function Overleaf:onNetworkConnected()
     local was_busy = self.busy
     -- Give the connection a moment to settle before using it.
     UIManager:scheduleIn(3, function()
-        self:renewLogin()
-        self:autoSend()
-        -- After renewLogin(), so as not to offer it when the login has ended.
-        if not was_busy then self:offerToSendOnConnect() end
+        if self.closed then return end
+        self:renewLogin(function()
+            self:autoSend()
+            -- After renewLogin(), so as not to offer it when the login has ended.
+            if not was_busy then self:offerToSendOnConnect() end
+        end)
     end)
 end
 
