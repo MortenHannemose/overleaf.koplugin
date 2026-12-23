@@ -39,6 +39,7 @@ function Overleaf:init()
     if self.ui.highlight then
         self:addHighlightButton()
         self:addThreadOnTap()
+        self:addMenuOnWord()
     end
     if self.ui.view and self.ui.paging then
         self.ui.view:registerViewModule("overleaf", {
@@ -106,6 +107,7 @@ end
 -- ask_on_close: false to turn that reminder off
 -- auto_send: true to send notes in the background when saved, if Wi-Fi is on
 -- auto_comments: true to show Overleaf comments on downloaded PDFs
+-- menu_on_word: false to open the dictionary for a single word, as in other PDFs
 -- download_dir: where new PDFs are saved, if not the default
 --
 -- On highlights, the plugin adds:
@@ -251,6 +253,14 @@ function Overleaf:settingsMenuItems(project_id)
             checked_func = function() return self:read("ask_on_close") ~= false end,
             callback = function()
                 self:save("ask_on_close", self:read("ask_on_close") == false)
+            end,
+        },
+        {
+            text = _("Show highlight menu for single words"),
+            help_text = _("In Overleaf PDFs, a long-press on a single word opens the highlight menu, to comment on it or suggest an edit, instead of the dictionary. The dictionary is in that menu."),
+            checked_func = function() return self:read("menu_on_word") ~= false end,
+            callback = function()
+                self:save("menu_on_word", self:read("menu_on_word") == false)
             end,
         },
         {

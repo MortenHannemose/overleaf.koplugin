@@ -175,6 +175,15 @@ check("reply from the PDF", list[2].note=="Someone: hi\nYou: answer" and #list[2
 q.ui.highlight:showHighlightNoteOrDialog(2); button(last(),"Resolve")(); last().ok_callback(); check("resolve from the PDF", #list==1)
 list[2]={text="w",note="Old: x",overleaf_imported=true}; q.ui.highlight:showHighlightNoteOrDialog(2); check("imported by an older version: normal window", plain==2)
 q.ui.highlight={}; q:addThreadOnTap(); check("missing function tolerated", next(q.ui.highlight)==nil)
+-- A long-press on a single word
+local function press(name,setting,doc,text) local q=fresh(); store.menu_on_word=setting; if doc then q.ui.document.file=doc end
+  local did; local h={is_word_selection=true,selected_text={text=text or "word"},onShowHighlightMenu=function() did="menu" end}
+  h[name]=function(_,x) did="dictionary"..tostring(x) end; q.ui.highlight=h; q:addMenuOnWord(); h[name](h,1); return did,h end
+local did,h=press("lookupDictWord"); check("word: menu in an Overleaf PDF", did=="menu" and h.is_word_selection==false)
+check("word: older KOReader", press("lookup")=="menu")
+check("word: turned off", press("lookupDictWord",false)=="dictionary1")
+check("word: other documents", press("lookupDictWord",nil,"/x/book.pdf")=="dictionary1")
+check("word: scanned page", press("lookupDictWord",nil,nil,"")=="dictionary1")
 -- Nothing connected
 p=fresh(); store.account=nil; local paired; p.pair=function() paired=true end; p:showProjects(); last().ok_callback(); check("offers to connect", paired)
 -- Falling back to the PDF's own text says why

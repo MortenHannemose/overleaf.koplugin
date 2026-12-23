@@ -107,8 +107,11 @@ to all books, not just Overleaf PDFs.
   in the highlight menu, then type the replacement. With Wi-Fi on, you edit
   the passage's LaTeX source, so markup such as `\emph{…}` and math are kept
   and can be changed too; this takes a moment to fetch. Without Wi-Fi you
-  edit the text as shown in the PDF, and the dialog says why. For a single word, a long-press opens
-  the dictionary; **Suggest edit (Overleaf)** is there too.
+  edit the text as shown in the PDF, and the dialog says why.
+- **Single words:** in Overleaf PDFs, a long-press on one word opens the
+  highlight menu instead of the dictionary, so you can comment on it. The
+  dictionary is in that menu. Turn this off under **Settings → Show highlight
+  menu for single words**.
 
 Notes stay on the reader until you send them with **Overleaf → Send notes to
 Overleaf**. The plugin also offers to send them when you close the PDF and

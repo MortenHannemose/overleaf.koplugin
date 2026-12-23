@@ -317,8 +317,31 @@ function Overleaf:addHighlightButton()
     end)
 end
 
---- A long-press on a single word shows the dictionary instead of the
--- highlight menu, so offer suggesting an edit there too.
+--- On an Overleaf PDF, makes a long-press on a single word show the highlight
+-- menu, to comment on the word; the menu has the dictionary too. KOReader has
+-- this only as a setting for all documents, so its function is wrapped.
+-- Without that function (it was renamed before), the dictionary opens.
+function Overleaf:addMenuOnWord()
+    local highlight = self.ui.highlight
+    for _i, name in ipairs({ "lookupDictWord", "lookup" }) do
+        local original = highlight[name]
+        if type(original) == "function" then
+            highlight[name] = function(this, ...)
+                local text = this.selected_text and this.selected_text.text
+                -- Without text (a scanned page) KOReader has to read the word first.
+                if self:read("menu_on_word") == false or not text or text == "" or not self:currentProject() then
+                    return original(this, ...)
+                end
+                this.is_word_selection = false
+                this:onShowHighlightMenu()
+            end
+            return
+        end
+    end
+end
+
+--- With that turned off, a long-press on a single word shows the dictionary,
+-- so offer suggesting an edit there too.
 function Overleaf:onDictButtonsReady(popup, buttons)
     if popup.is_wiki or not popup.highlight or not self:currentProject() then return end
     table.insert(buttons, 1, { {
