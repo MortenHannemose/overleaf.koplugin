@@ -138,8 +138,18 @@ end
 local HIDDEN = {}
 for name in ([[label begin end input include includegraphics vspace hspace vskip hskip bibliography
     bibliographystyle usepackage documentclass setlength addtolength setcounter addtocounter pagestyle
-    thispagestyle color textcolor hypertarget hyperlink phantomsection index nocite]]):gmatch("%S+") do
+    thispagestyle color phantomsection index nocite newcommand renewcommand providecommand def]]):gmatch("%S+") do
     HIDDEN[name] = true
+end
+
+-- Commands whose first argument does not appear in the text, but the next does.
+local FIRST_HIDDEN = { href = true, hyperref = true, hyperlink = true, hypertarget = true, textcolor = true }
+
+--- Whether a command with arguments shows something else than those: citations,
+-- references, glossary entries (\gls, \acp), and notes that may be hidden.
+local function isReference(name)
+    return name:find("ref$") or name:lower():find("cite", 1, true)
+        or name:find("^[Gg][Ll][Ss]") or name:find("^[Aa]c[slf]?p?$") or name == "todo"
 end
 
 local MATH_ENVIRONMENTS = {}
@@ -152,13 +162,34 @@ end
 -- source has no text but a `wild` kind: "ref" for a citation or reference,
 -- "math" for a formula, "macro" for a command without arguments.
 -- `glued` is set when no space separates a word from the one before.
-local function sourceTokens(source)
+-- @param macros used inside: the source's own commands, see below
+local sourceTokens
+function sourceTokens(source, macros)
     local list = {}
+    if not macros then
+        -- \newcommand{\name}{text} and the like, without parameters.
+        macros = {}
+        for name, body in source:gmatch("\\%a+command%*?{?\\(%a+)}?(%b{})") do macros[name] = body end
+        for name, body in source:gmatch("\\def\\(%a+)(%b{})") do macros[name] = body end
+    end
     local n, i = #source, 1
     local glued = false
     local function add(token)
         list[#list + 1] = token
         i = token.last + 1
+    end
+    --- A command without arguments: what it shows, if it is defined here.
+    local function addMacro(name, first, last)
+        local shown = {}
+        if macros[name] then
+            local others = setmetatable({ [name] = false }, { __index = macros }) -- not itself again
+            shown = sourceTokens(macros[name], others)
+        end
+        for _, token in ipairs(shown) do
+            list[#list + 1] = { text = token.text, wild = token.wild, first = first, last = last }
+        end
+        if #shown == 0 then list[#list + 1] = { wild = "macro", first = first, last = last } end
+        i, glued = last + 1, false
     end
     local function skipArguments(at)
         while true do
@@ -191,7 +222,14 @@ local function sourceTokens(source)
             if name then
                 local after = i + 1 + #name
                 if source:byte(after) == 42 then after = after + 1 end -- *
-                if name:find("ref$") or name:lower():find("cite", 1, true) then
+                if FIRST_HIDDEN[name] then
+                    local _, stop = source:find("^%b[]", after)
+                    if not stop then _, stop = source:find("^%b{}", after) end
+                    i = (stop or after - 1) + 1
+                elseif HIDDEN[name] then
+                    -- \newcommand\name{...}: the name comes first.
+                    i = skipArguments(source:match("^\\%a+()", after) or after)
+                elseif isReference(name) then
                     local stop = skipArguments(after)
                     if stop > after then
                         add{ wild = "ref", first = i, last = stop - 1 }
@@ -204,17 +242,12 @@ local function sourceTokens(source)
                     local _, stop = source:find("\\end{" .. environment .. "}", after, true)
                     add{ wild = "math", first = i, last = stop or after }
                     glued = false
-                elseif HIDDEN[name] then
-                    i = skipArguments(after)
-                    if name == "textcolor" and list[#list] then glued = false end
                 elseif source:find("^{}", after) then
-                    add{ wild = "macro", first = i, last = after + 1 } -- \name{}
-                    glued = false
+                    addMacro(name, i, after + 1) -- \name{}
                 elseif source:find("^%s*[{%[]", after) then
                     i = after -- \emph{...}: its argument is shown
                 else
-                    add{ wild = "macro", first = i, last = after - 1 }
-                    glued = false
+                    addMacro(name, i, after - 1)
                 end
             elseif source:find("^\\[%(%[]", i) then
                 local close = source:byte(i + 1) == 40 and "\\)" or "\\]"
@@ -244,7 +277,7 @@ local function sourceTokens(source)
     return list
 end
 
-sourceTokens = rememberLast(sourceTokens)
+local tokensOf = rememberLast(function(source) return sourceTokens(source) end)
 
 --- Appends the lowercase words of text from the PDF to `list`.
 local function addWords(list, text)
@@ -272,10 +305,11 @@ local function wildScore(kind, word, is_first)
     return is_first and 0.2 or -0.2 -- "Section", or a name in a citation
 end
 
---- Aligns words from the PDF with the source: all the words, anywhere in the
--- source, allowing for words that only one side has. (Smith-Waterman, but
--- with the whole of `wanted`; Emacs's pdf-tools finds a clicked word in a
--- similar way.)
+--- Aligns words from the PDF with the source: all selected words, anywhere in
+-- the source, allowing for words that only one side has. (Smith-Waterman, but
+-- with the whole selection; Emacs's pdf-tools finds a clicked word in a
+-- similar way.) The words around the selection count only as far as they fit:
+-- next to a caption, or at the end of a column, they are from another place.
 -- @param wanted list of words; a, b: the part of it that was selected, the
 --   rest being the text around it
 -- @return list of { first, last (token indexes), score }, best first, not
@@ -292,7 +326,7 @@ local function align(tokens, wanted, a, b)
     local function newRow() return { s = {}, first = {}, last = {} } end
     local before, previous, row = newRow(), newRow(), newRow()
     for i = 0, m do
-        previous.s[i], previous.first[i], previous.last[i] = i * GAP, 0, 0
+        previous.s[i], previous.first[i], previous.last[i] = math.max(0, i - a + 1) * GAP, 0, 0
         before.s[i], before.first[i], before.last[i] = -math.huge, 0, 0
     end
     local found = {}
@@ -342,10 +376,15 @@ local function align(tokens, wanted, a, b)
                     end
                 end
             end
+            if i < a and best < 0 then best = 0 end -- leaves out the words before
             s[i], first[i], last[i] = best, f, l
         end
-        if first[m] > 0 and s[m] > 0 then
-            found[#found + 1] = { first = first[m], last = last[m], score = s[m] }
+        local stop = b -- leaves out the words after this one
+        for i = b + 1, m do
+            if s[i] > s[stop] then stop = i end
+        end
+        if first[stop] > 0 and s[stop] > 0 then
+            found[#found + 1] = { first = first[stop], last = last[stop], score = s[stop] }
         end
         before, previous, row = previous, row, before
     end
@@ -413,7 +452,7 @@ function Anchor.find(source, selection, hint_line, context)
     -- Without a hint this may be the wrong file, so ask for more.
     local least = hint_line and 0.2 or 0.5
     if b >= a then
-        tokens = sourceTokens(source)
+        tokens = tokensOf(source)
         local possible = 0
         for i = 1, #wanted do possible = possible + matchScore(wanted[i]) end
         for _, candidate in ipairs(align(tokens, wanted, a, b)) do

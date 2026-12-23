@@ -142,6 +142,23 @@ eq("not ambiguous with context", again_match and again_match.ambiguous, false)
 again, again_match = hit("gain", 3); eq("ambiguous without context", again_match and again_match.ambiguous, true)
 eq("comments are not text", hit("old [9]", 2), nil)
 eq("hyphenated in the PDF", hit("beats ear- lier work", 2), "beats earlier work")
+-- In a caption, the words around it on the page belong to other text.
+local caption = "Deep models are slow.\n\\caption{Results on COCO. See also Table~\\ref{tab:b} for better results.}\nTraining deep models takes time."
+local in_caption = Anchor.find(caption, "Table 9 for better results.", 3, { before = "on COCO. See also", after = "deep models are slow. Training deep models takes" })
+eq("caption next to other text", in_caption and caption:sub(in_caption.first, in_caption.last), "Table~\\ref{tab:b} for better results")
+-- Commands whose text is partly hidden, or not what the source says
+local commands = "\\newcommand{\\ours}{Our \\emph{New} Method}\nSee \\href{http://x.org/page}{the project page} and \\textcolor{red}{this part} of \\gls{api} docs. \\todo{ask Bob}Then \\ours wins."
+local function shows(selection)
+    local at = Anchor.find(commands, selection, 2)
+    return at and commands:sub(at.first, at.last)
+end
+eq("link text", shows("See the project page and"), "See \\href{http://x.org/page}{the project page} and")
+eq("inside a link", shows("project page"), "project page"); eq("coloured text", shows("and this part of"), "and \\textcolor{red}{this part} of")
+eq("glossary entry", shows("part of application programming interface docs"), "part} of \\gls{api} docs")
+eq("hidden note", shows("docs. Then"), "docs. \\todo{ask Bob}Then")
+eq("own command, looked up", shows("Our New Method"), "\\ours"); eq("own command, in a sentence", shows("Then Our New Method wins"), "Then \\ours wins")
+eq("command that uses itself", Anchor.find("\\def\\a{\\a b}\nword \\a here", "word b here", 2) ~= nil, true)
+
 local around = Anchor.context({ { word = "a", x0 = 0, y0 = 0, x1 = 8, y1 = 8 }, { word = "b", x0 = 10, y0 = 0, x1 = 18, y1 = 8 },
     { word = "c", x0 = 20, y0 = 0, x1 = 28, y1 = 8 } }, { { x = 9, y = 0, w = 10, h = 8 } })
 eq("context before", around.before, "a"); eq("context after", around.after, "c")
