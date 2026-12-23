@@ -1,0 +1,358 @@
+-- Offline unit tests. Usage (from the KOReader directory):
+--   ./luajit <repo>/tests/unit.lua <repo>
+require("setupkoenv")
+package.path = arg[1] .. "/overleaf.koplugin/?.lua;" .. package.path
+local util = require("ol/util")
+local Anchor = require("ol/anchor")
+local Realtime = require("ol/realtime")
+
+local failures, count = 0, 0
+local function eq(label, got, want)
+    count = count + 1
+    if got ~= want then
+        failures = failures + 1
+        print("FAIL " .. label .. "\n  got:  " .. tostring(got) .. "\n  want: " .. tostring(want))
+    end
+end
+
+-- Credentials
+local c = util.parseCredential("https://www.overleaf.com/project/5ed0e5181065a40001661f38/share#e065df20fe88")
+eq("link kind", c.kind, "link"); eq("link id", c.project_id, "5ed0e5181065a40001661f38"); eq("link token", c.token, "e065df20fe88")
+c = util.parseCredential('-H ^"Cookie: overleaf_session2=s^%^3Aabc.def^%^2Bx; GCLB=CM6H^" ^')
+eq("curl cookie", c.value, "s%3Aabc.def%2Bx")
+c = util.parseCredential("Cookie: a=b; overleaf_session2=s%3Aabc.def; GCLB=x")
+eq("header cookie", c.value, "s%3Aabc.def")
+eq("bare cookie", util.parseCredential("  s%3Aabc.def-_x \n").value, "s%3Aabc.def-_x")
+eq("raw cookie", util.parseCredential("s:abc.d+f/g=").value, "s%3Aabc.d%2Bf%2Fg%3D")
+eq("garbage", util.parseCredential("hello world"), nil)
+
+-- Encoding
+eq("utf16 ascii", util.utf16Length("abc"), 3)
+eq("utf16 accents", util.utf16Length("é€"), 2)
+eq("utf16 emoji", util.utf16Length("a😀b"), 4)
+eq("byteToUtf16", util.byteToUtf16("é😀x", 7), 3)
+eq("decode bytes", util.decodeByteString("caf\195\131\194\169"), "café")
+eq("decode ascii", util.decodeByteString("plain"), "plain")
+eq("uuid shape", util.uuid():match("^%x+%-%x+%-4%x+%-[89ab]%x+%-%x+$") ~= nil, true)
+eq("object id", #util.newObjectId(), 24)
+
+-- Packets
+local M = "\239\191\189"
+local packets = Realtime._splitPackets(M .. "3" .. M .. "2::" .. M .. "5" .. M .. "5:::é")
+eq("packet count", #packets, 2); eq("packet 1", packets[1], "2::"); eq("packet 2", packets[2], "5:::é")
+eq("single packet", Realtime._splitPackets("1::")[1], "1::")
+
+-- Anchoring
+local src = table.concat({
+    "\\section{Intro}",                                   -- 1
+    "We study the problem of anchoring. The method is",   -- 2
+    "simple and \\emph{very} effective in practice.",      -- 3
+    "% a comment",                                        -- 4
+    "The method is simple, as Figure~\\ref{fig:a} shows.", -- 5
+    "Na\\\"ive users find the efficient workflow useful.", -- 6
+    "The method is repeated here. The method is repeated here.", -- 7
+}, "\n")
+local function span(m) return m and src:sub(m.first, m.last) end
+
+local m = Anchor.find(src, "problem of anchoring. The method is simple and")
+eq("exact across newline", span(m), "problem of anchoring. The method is\nsimple and"); eq("exact flag", m.exact, true)
+m = Anchor.find(src, "simple and very effective in practice")
+eq("fuzzy through \\emph", span(m), "simple and \\emph{very} effective in practice"); eq("fuzzy flag", m.exact, false)
+m = Anchor.find(src, "the eﬃcient workﬂow useful")
+eq("ligatures", span(m), "the efficient workflow useful")
+m = Anchor.find(src, "The method is", 5)
+eq("hint picks line 5", m.first, src:find("The method is simple,", 1, true)); eq("not unique", m.unique, false)
+m = Anchor.find(src, "The method is", 2)
+eq("hint picks line 2", m.first, src:find("The method is", 1, true))
+-- A coauthor added 40 lines above after the PDF was compiled, so SyncTeX's
+-- line number (from the old compile) is 40 lines too small.
+local added = string.rep("New paragraph.\n", 40)
+local shifted = added .. src
+m = Anchor.find(shifted, "simple and very effective in practice", 3)
+eq("shifted source: found by text", m and shifted:sub(m.first, m.last), "simple and \\emph{very} effective in practice")
+m = Anchor.find(shifted, "The method is simple, as", 5)
+eq("shifted source: exact", m and m.first, shifted:find("The method is simple,", 1, true))
+m = Anchor.find(src, "anchor- ing. The method")
+eq("dehyphenate", span(m), "anchoring. The method")
+m = Anchor.find(src, "as Figure 1 shows")
+eq("ref becomes number", span(m) ~= nil, true)
+eq("not found", Anchor.find(src, "completely unrelated words here"), nil)
+eq("empty", Anchor.find(src, "  "), nil)
+m = Anchor.line(src, 3)
+eq("line fallback", span(m), "simple and \\emph{very} effective in practice.")
+eq("line out of range", Anchor.line(src, 99), nil)
+local words_src = "Not every result, but very nice."
+m = Anchor.find(words_src, "very")
+eq("whole word preferred in source", m and words_src:sub(m.first - 1, m.last + 1), " very ")
+eq("part of a word still found", (function() local w = Anchor.find("everything", "very") return w and w.first end)(), 2)
+m = Anchor.find(src, "and very effective")
+eq("command names are not words", span(m), "and \\emph{very} effective")
+
+-- Widening a source range to whole {...} groups
+local function widened(source, from, to)
+    local first, last = Anchor.widen(source, source:find(from, 1, true), select(2, source:find(to, 1, true)))
+    return source:sub(first, last)
+end
+local w = "a \\emph{very} big \\textbf{bold} end"
+eq("widen closing brace", widened(w, "very", "big"), "\\emph{very} big")
+eq("widen opening brace", widened(w, "big", "\\textbf{bo"), "big \\textbf{bold}")
+eq("widen both", widened(w, "very", "bo"), "\\emph{very} big \\textbf{bold}")
+eq("widen balanced", widened(w, "\\emph", "big"), "\\emph{very} big")
+eq("widen plain", widened(w, "big", "big"), "big")
+eq("widen escaped", widened("x \\} y", "}", "y"), "} y")
+eq("widen after line break", widened("\\emph{a\\\\} b", "a", "b"), "\\emph{a\\\\} b")
+local broken = "line one\\\\next line here"
+m = Anchor.find(broken, "one next line")
+eq("word after line break", m and broken:sub(m.first, m.last), "one\\\\next line")
+
+local off, del, ins = Anchor.minimalEdit("recieve", "receive")
+eq("minimal off", off, 3); eq("minimal del", del, "ie"); eq("minimal ins", ins, "ei")
+off, del, ins = Anchor.minimalEdit("the cat", "the big cat")
+eq("insert only", del, ""); eq("insert text", ins, "big "); eq("insert off", off, 4)
+off, del, ins = Anchor.minimalEdit("naïve", "naève")
+eq("multibyte del", del, "ï"); eq("multibyte ins", ins, "è")
+off, del, ins = Anchor.minimalEdit("same", "same")
+eq("no change", del .. ins, "")
+
+off, del, ins = Anchor.minimalEdit("will recieve\nconfirmation", "will receive confirmation")
+eq("keeps line break off", off, 8); eq("keeps line break del", del, "ie"); eq("keeps line break ins", ins, "ei")
+off, del, ins = Anchor.minimalEdit("a  b", "a b c")
+eq("append del", del, ""); eq("append ins", ins, " c"); eq("append off", off, 4)
+off, del, ins = Anchor.minimalEdit("one two three", "one three")
+eq("delete word", ("one two three"):sub(1, off) .. ins .. ("one two three"):sub(off + #del + 1), "one three"); eq("delete word ins", ins, "")
+off, del, ins = Anchor.minimalEdit("aaa", "aa")
+eq("repeat del", #del, 1); eq("repeat ins", ins, "")
+
+-- Dates
+eq("iso utc", util.parseIsoUtc("1970-01-02T00:00:00.000Z"), 86400)
+eq("iso bad", util.parseIsoUtc("yesterday"), nil)
+
+-- Comments
+local Comments = require("ol/comments")
+local l, col = Comments._lineAndColumn("ab\ncdé\nfg", 7)
+eq("comment line", l, 3); eq("comment column", col, 0)
+l, col = Comments._lineAndColumn("ab\ncdé\nfg", 4)
+eq("comment line 2", l, 2); eq("comment column 2", col, 1)
+eq("words strip latex", table.concat(Comments.words("simple and \\emph{very} eﬀective"), " "), "simple and very effective")
+local page = {
+    { word = "The", x0 = 0, y0 = 100, x1 = 10, y1 = 110 },
+    { word = "method", x0 = 12, y0 = 100, x1 = 40, y1 = 110 },
+    { word = "is", x0 = 42, y0 = 100, x1 = 50, y1 = 110 },
+    { word = "The", x0 = 0, y0 = 300, x1 = 10, y1 = 310 },
+    { word = "method", x0 = 12, y0 = 300, x1 = 40, y1 = 310 },
+    { word = "is", x0 = 42, y0 = 300, x1 = 50, y1 = 310 },
+    { word = "simple.", x0 = 52, y0 = 300, x1 = 80, y1 = 310 },
+}
+local found = Comments.findOnPage("The method is simple", page, { { x = 0, y = 295, w = 300, h = 12 } })
+eq("on page count", found and #found, 4); eq("on page near synctex", found and found[1].y, 300)
+found = Comments.findOnPage("od is simple", page, { { x = 0, y = 295, w = 300, h = 12 } })
+eq("partial first word", found and #found, 3); eq("partial first word start", found and found[1].x, 12)
+eq("on page missing", Comments.findOnPage("nothing like it", page, {}), nil)
+found = Comments.findOnPage("method", page, { { x = 0, y = 295, w = 300, h = 12 } })
+eq("single word", found and #found, 1); eq("single word near synctex", found and found[1].y, 300)
+
+local function line(text, y)
+    local out = {}
+    for w in text:gmatch("%S+") do out[#out + 1] = { word = w, x0 = #out * 10, y0 = y, x1 = #out * 10 + 8, y1 = y + 8 } end
+    return out
+end
+local function joined(...)
+    local out = {}
+    for _, l in ipairs({ ... }) do for _, w in ipairs(l) do out[#out + 1] = w end end
+    return out
+end
+local pdf = joined(line("by g σ(a), where the gain g > 0 is a single", 100),
+    line("ROC margin over WeiPer-KLD, +0.52 pp., is not signifi-", 110),
+    line("cant either. GID-Maha\226\128\153 s mar- gin over the runner-up of Tab. 1, kNN at", 120),
+    line("we fine-tune ConvNeXt-V2-Atto and a ViT-B [24], all with five seeds.", 130))
+local function shown(q)
+    local _, text = Comments.findOnPage(q, pdf, { { x = 0, y = 100, w = 300, h = 40 } })
+    return text
+end
+eq("symbol between words", shown("$g>0$"), "g > 0")
+eq("line-break hyphen", shown("margin over WeiPer-KLD, $+0.52$ pp., is not significant either"), "margin over WeiPer-KLD, +0.52 pp., is not signifi- cant either.")
+eq("curly apostrophe", shown("GID-Maha's margin over the runner-up of"), "GID-Maha\226\128\153 s mar- gin over the runner-up of")
+eq("reference at the end", (shown("GID-Maha's margin over the runner-up of \\cref{tab:main}") or ""):match("^GID%-Maha.* of Tab%."), "GID-Maha\226\128\153 s mar- gin over the runner-up of Tab.")
+eq("citation in the middle", shown("fine-tune ConvNeXt-V2-Atto and a ViT-B~\\citep{he2022mae}, all with five seeds"), "fine-tune ConvNeXt-V2-Atto and a ViT-B [24], all with five seeds.")
+eq("reference only", shown("\\cref{tab:corruption-lopo}"), nil)
+eq("whole word preferred", select(2, Comments.findOnPage("SCALE", line("at both scales. SCALE [72] and", 100), {})), "SCALE")
+local numbered = joined(line("Averages are 381 taken over combinations of model", 100), line("its AU- 402 ROC margin over WeiPer-KLD, +0.52 pp., is not signifi- 403 cant either.", 110))
+eq("line numbers in the margin", select(2, Comments.findOnPage("Averages are taken over combinations", numbered, {})), "Averages are 381 taken over combinations")
+eq("line numbers and hyphens", select(2, Comments.findOnPage("its AUROC margin over WeiPer-KLD, $+0.52$ pp., is not significant either", numbered, {})), "its AU- 402 ROC margin over WeiPer-KLD, +0.52 pp., is not signifi- 403 cant either.")
+
+local alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+local k1, k2 = util.secretString(alphabet, 4), util.secretString(alphabet, 4)
+eq("key length", #k1, 4)
+eq("key alphabet", k1:match("^[a-hjkmnp-z2-9]+$") ~= nil, true)
+eq("keys differ", k1 ~= k2 or util.secretString(alphabet, 4) ~= k1, true)
+
+-- Text helpers
+eq("url round trip", util.urlDecode(util.urlEncode("a b&c=d/é+")), "a b&c=d/é+")
+eq("url plus is space", util.urlDecode("a+b%2B"), "a b+")
+eq("html escape", util.htmlEscape('<a href="x">&</a>'), "&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;")
+eq("trim", util.trim("  a b \n"), "a b")
+eq("skip utf16 pair", util.skipUtf16("😀x", 1, 2), 5)
+eq("skip utf16 short", util.skipUtf16("éx", 1, 1), 3)
+eq("decode wide char", util.decodeByteString("caf\195\131\226\130\172"), "caf\195\131\226\130\172")
+eq("decode truncated", util.decodeByteString("ab\195"), "ab\195")
+local emoji = Realtime._splitPackets(M .. "4" .. M .. "5:😀")
+eq("packet with emoji", emoji[1], "5:😀")
+
+-- More widening
+local nested = "\\a{x \\b{y} z} w"
+eq("widen nested", widened(nested, "y", "z"), "\\b{y} z")
+eq("widen to outer group", widened(nested, "y", "z}"), "\\a{x \\b{y} z}")
+eq("widen unclosed at start", widened("y} z", "y", "z"), "y} z")
+eq("widen unclosed at end", widened("a \\b{c", "a", "c"), "a \\b{c")
+eq("widen starred command", widened("\\section*{Intro} text", "Intro", "text"), "\\section*{Intro} text")
+
+-- Realtime messages
+local sent = {}
+local channel = setmetatable({ acks = {}, url = "/socket.io/x",
+    session = { request = function(_s, _m, _u, opts) sent[#sent + 1] = opts.body; return 200, "" end } }, Realtime)
+channel:handlePacket('5:::{"name":"joinProjectResponse","args":[{"permissionsLevel":"review","project":{'
+    .. '"features":{"trackChanges":true},"rootDoc_id":"d1","rootFolder":[{"docs":[{"name":"main.tex","_id":"d1"}],'
+    .. '"folders":[{"name":"sec","docs":[{"name":"intro.tex","_id":"d2"}],"folders":[]}]}]}}]}')
+eq("project received", channel:rootDocId(), "d1")
+local docs = channel:docs()
+eq("docs walked", #docs, 2); eq("nested doc path", docs[2].path, "sec/intro.tex")
+eq("review can comment", channel:canComment(), true); eq("review cannot edit", channel:canEdit(), false)
+eq("track changes", channel:hasTrackChanges(), true)
+channel:handlePacket("6:::3+[null,7]"); eq("ack with data", channel.acks[3][2], 7)
+channel:handlePacket("6:::4"); eq("ack without data", #channel.acks[4], 0)
+channel:handlePacket("6:::5+[garbage"); eq("unreadable ack", channel.acks[5][1], "unreadable answer")
+channel:handlePacket("2::"); eq("heartbeat answered", sent[#sent], "2::")
+channel:handlePacket('5:::{"name":"connectionRejected","args":[{"message":"no"}]}')
+eq("rejected", channel.closed, true); eq("rejected reason", channel.close_reason, "Overleaf refused the connection: no")
+
+-- Suggested edits: tracked change or comment
+local Feedback = require("ol/feedback")
+local function fakeFeedback(text, opts)
+    opts = opts or {}
+    local log = { ops = nil, posted = nil }
+    local fake_channel = {
+        canEdit = function() return opts.edit ~= false end,
+        hasTrackChanges = function() return opts.track ~= false end,
+        joinDoc = function() return { text = text, version = 1 } end,
+        leaveDoc = function() return true end,
+        applyUpdate = function(_c, _id, _v, ops) if ops[1].t == nil then log.ops = ops end return true end,
+    }
+    local fake_session = { postMessage = function(_s, _p, _t, content) log.posted = content; return true end }
+    return setmetatable({ channel = fake_channel, session = fake_session, project_id = "p",
+        docs = { { path = "main.tex", id = "d1" } } }, Feedback), log
+end
+local function applied(text, ops)
+    for _, op in ipairs(ops or {}) do
+        if op.d then text = text:sub(1, op.p) .. text:sub(op.p + #op.d + 1) end
+        if op.i then text = text:sub(1, op.p) .. op.i .. text:sub(op.p + 1) end
+    end
+    return text
+end
+local tex = "Intro.\nIt is \\emph{very} effective, $x^2$ here.\n"
+local source = { file = "main.tex", line = 2, text = "\\emph{very} effective, $x^2$" }
+local fb, log = fakeFeedback(tex)
+local result = fb:replace("very effective, x2", "\\emph{really} effective, $x^3$", nil, nil, source)
+eq("source edit tracked", result.kind, "tracked")
+eq("source edit result", applied(tex, log.ops), "Intro.\nIt is \\emph{really} effective, $x^3$ here.\n")
+fb, log = fakeFeedback("Intro.\nIt is \\emph{quite} effective, $x^2$ here.\n")
+result = fb:replace("It is quite effective", "\\emph{really} effective", nil, nil, source)
+eq("changed source becomes comment", result and result.kind, "comment")
+eq("changed source reason", result and result.reason, "the LaTeX source of the passage has changed since")
+fb, log = fakeFeedback(tex, { track = false })
+result = fb:replace("very effective, x2", "\\emph{really} effective", nil, nil, source)
+eq("no track changes becomes comment", result and result.kind, "comment")
+fb, log = fakeFeedback(tex, { edit = false })
+eq("no edit access becomes comment", fb:replace("Intro.", "Start.").kind, "comment")
+fb, log = fakeFeedback(tex)
+result = fb:replace("Intro.", "Start.")
+eq("plain text edit tracked", result.kind, "tracked"); eq("plain text edit", applied(tex, log.ops):sub(1, 6), "Start.")
+fb, log = fakeFeedback(tex)
+eq("no change", fb:replace("Intro.", "Intro.").kind, "tracked"); eq("no change sends nothing", log.ops, nil)
+fb, log = fakeFeedback("same words. same words.")
+eq("ambiguous without hint becomes comment", fb:replace("same words.", "other words.").kind, "comment")
+
+-- Kept connection: reuse, and sending again only when nothing was answered
+local scripts, made = {}, 0
+local function fakeConnection()
+    made = made + 1
+    local script = table.remove(scripts, 1) or {}
+    local conn = { sock = { close = function() end }, buffer = "", requests = 0 }
+    function conn.connect() return 1 end
+    function conn.settimeout() return 1 end
+    function conn.close() return 1 end
+    function conn:send(data)
+        if data:match("^%u+ %S+ HTTP/1%.1\r\n") then
+            self.requests = self.requests + 1
+            local answer = table.remove(script, 1) or { fail = "closed" }
+            if type(answer) == "string" then answer = { text = answer } end
+            self.buffer, self.fail = answer.text or "", answer.fail or "closed"
+        end
+        return #data
+    end
+    function conn:receive(pattern, prefix)
+        local out
+        pattern = pattern or "*l"
+        if pattern == "*a" then
+            out, self.buffer = self.buffer, ""
+        elseif pattern == "*l" then
+            local line, rest = self.buffer:match("^(.-)\r?\n(.*)$")
+            if not line then
+                local partial = self.buffer; self.buffer = ""
+                return nil, self.fail, partial
+            end
+            out, self.buffer = line, rest
+        else
+            if #self.buffer < pattern then
+                local partial = self.buffer; self.buffer = ""
+                return nil, self.fail, partial
+            end
+            out, self.buffer = self.buffer:sub(1, pattern), self.buffer:sub(pattern + 1)
+        end
+        return (prefix or "") .. out
+    end
+    return conn
+end
+package.loaded["ssl.https"] = { tcp = function() return fakeConnection end, TIMEOUT = 60 }
+package.loaded["ol/client"] = nil
+local Session = require("ol/client")
+local OK = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+local function run(connection_scripts, requests)
+    scripts, made = connection_scripts, 0
+    local session = Session:new({})
+    local results = {}
+    for i = 1, requests do
+        local code, body = session:request("POST", "/x", { body = "data", no_cookies = true })
+        results[i] = tostring(code) .. ":" .. tostring(body)
+    end
+    return table.concat(results, " "), made, session
+end
+local results, connections = run({ { OK, OK } }, 2)
+eq("reused", results, "200:ok 200:ok"); eq("reused one connection", connections, 1)
+results, connections = run({ { OK, { fail = "closed" } }, { OK } }, 2)
+eq("dropped connection sent again", results, "200:ok 200:ok"); eq("dropped connection replaced", connections, 2)
+results, connections = run({ { OK, { text = "HTTP/1.1 2", fail = "closed" } }, { OK } }, 2)
+eq("partial answer not sent again", results, "200:ok nil:network error: closed"); eq("partial answer one try", connections, 1)
+results, connections = run({ { OK, { fail = "timeout" } }, { OK } }, 2)
+eq("timeout not sent again", results, "200:ok nil:network error: timeout"); eq("timeout one try", connections, 1)
+results, connections = run({ { { fail = "closed" } }, { OK } }, 1)
+eq("new connection not sent again", results, "nil:network error: closed"); eq("new connection one try", connections, 1)
+local _r, _c, closing = run({ { "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok" } }, 1)
+eq("connection close honoured", closing.connection, nil)
+_r, _c, closing = run({ { "HTTP/1.1 408 Request Timeout\r\n\r\n" } }, 1)
+eq("incomplete answer not reused", closing.connection, nil)
+
+scripts = { { "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789" } }
+local counted = 0
+Session:new({}):request("GET", "/x", { no_cookies = true, received = function(bytes) counted = bytes end })
+eq("bytes received reported", counted, 10)
+
+-- Cookies
+local cookies = Session:new({ cookie = "a" })
+cookies:rememberCookies({ ["set-cookie"] = "overleaf_session2=b; Path=/; HttpOnly, GCLB=c; path=/" })
+eq("session cookie updated", cookies.state.cookie, "b"); eq("load balancer cookie", cookies.state.gclb, "c")
+eq("cookies changed", cookies.changed, true); eq("cookie header", cookies:cookieHeader(), "overleaf_session2=b; GCLB=c")
+eq("own site", cookies:isOwnSite("https://www.overleaf.com/project"), true)
+eq("lookalike site", cookies:isOwnSite("https://www.overleaf.com.example/x"), false)
+
+print(string.format("%d checks, %d failed", count, failures))
+os.exit(failures == 0 and 0 or 1)

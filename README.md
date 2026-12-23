@@ -1,0 +1,211 @@
+# Overleaf for KOReader
+
+A KOReader plugin that downloads Overleaf projects as PDFs and sends the notes
+you make while reading back to Overleaf as comments or suggested edits.
+
+Overleaf has no public API. The plugin uses the same endpoints as the Overleaf
+web editor, so a change on Overleaf's side can break it.
+
+## Installing
+
+Copy the `overleaf.koplugin` folder into KOReader's `plugins` folder on the
+device (on a Kindle: `koreader/plugins/`), then restart KOReader. The plugin
+appears under **Tools → Overleaf** in the top menu.
+
+## Connecting
+
+There are two ways to connect. You can use either one or both.
+
+| | Sharing link | Your account |
+|---|---|---|
+| Gives access to | one project | all your projects |
+| Set up from | a phone | a computer, once |
+| Read the PDF | yes | yes |
+| See collaborators' comments | no | yes |
+| Export notes to send yourself | yes | yes |
+| Send notes as comments and suggested edits | no | yes |
+
+Use **Overleaf → Connect → Add from phone or computer**. The reader shows a
+QR code and an address, and serves a page there while the screen is open.
+
+- **Sharing link:** scan the code with your phone and paste the link. The
+  project owner creates it on overleaf.com under *Share*, by turning on link
+  sharing and copying the view link
+  (`https://www.overleaf.com/project/<id>/share#<token>`).
+- **Your account:** Overleaf has no way for apps to log in. Its login page
+  uses reCAPTCHA, and many people log in with Google or their institution.
+  So the reader uses a copy of your browser's login cookie, and phone
+  browsers cannot show that. Open the address on a computer instead; the page
+  walks you through it:
+  1. Log in to overleaf.com in a private window.
+  2. Open the developer tools, choose *Network*, reload, right-click the
+     first request and choose *Copy as cURL*.
+  3. Paste it on the page and send it.
+  4. Close the private window without logging out.
+
+  The private window gives the reader its own login, which logging out in
+  your normal browser does not end.
+
+You can also type a link or cookie on the reader with **Type a sharing link
+or cookie**.
+
+Overleaf ends a login after 5 days without use. The plugin uses it whenever
+the reader's Wi-Fi is on, so it lasts as long as the reader goes online at
+least every 5 days. When it does end, the plugin says why and offers to
+connect again.
+
+The login gives full access to your Overleaf account, so keep in mind:
+
+- It is stored in plain text in `koreader/settings/overleaf.lua`.
+- It travels unencrypted over your Wi-Fi from the computer to the reader.
+  Only connect on a network you trust.
+- The page's address ends in a random 4-character code, which keeps others
+  on the network out. After 5 wrong addresses the page closes, and opening it
+  again gives a new code.
+- **Connect → Account** removes it from the device. Logging out of the
+  private window's session would also end it, but closing the window does
+  not.
+
+## Reading
+
+**Overleaf → Projects** lists your projects and the ones added by sharing
+link. Choosing a project you have already downloaded opens your copy. If
+Overleaf reports changes since that copy (the list shows "changed"), you are
+asked whether to download the latest version first. Projects you have not
+downloaded yet are compiled on Overleaf and saved in the download folder (by
+default `Overleaf/` in your home folder).
+
+**Update this PDF** downloads the latest version from inside the reader.
+Because highlights are stored as positions on the page, they would sit on
+the wrong text in a changed PDF, so updating:
+
+- offers to send unsent notes first,
+- removes highlights that were already sent to Overleaf.
+
+**Main LaTeX file** chooses which `.tex` file the reader builds, for
+example a single-column version that reads better on a small screen. By
+default it builds the same file as the Overleaf editor. The choice is kept
+on the reader only and does not change the project on Overleaf. Choosing a
+file downloads a new PDF built from it.
+
+**Tip:** papers are full of links (citations, references, figures), which
+are easy to tap by accident while highlighting. KOReader's own settings
+under **Settings (gear icon) → Taps and gestures → Links** let you turn off *Tap to follow links*. These settings apply
+to all books, not just Overleaf PDFs.
+
+## Giving feedback
+
+- **Comments:** highlight text and add a note the normal KOReader way.
+- **Suggested edits:** highlight text and choose **Suggest edit (Overleaf)**
+  in the highlight menu, then type the replacement. With Wi-Fi on, you edit
+  the passage's LaTeX source, so markup such as `\emph{…}` and math are kept
+  and can be changed too; this takes a moment to fetch. Without Wi-Fi you
+  edit the text as shown in the PDF. For a single word, a long-press opens
+  the dictionary; **Suggest edit (Overleaf)** is there too.
+
+Notes stay on the reader until you send them with **Overleaf → Send notes to
+Overleaf**. The plugin also offers to send them when you close the PDF and
+when Wi-Fi comes on while you read (once per PDF). The reminder on closing
+can be turned off under **Overleaf → Settings**. Unsent notes have a line
+under their highlight; it goes away once they are sent.
+
+With **Settings → Send notes automatically**, each note is sent in the
+background as soon as you save it, if Wi-Fi is on, so you can keep reading
+while it goes out. It never turns Wi-Fi on. If you close the PDF while a
+note is still being sent, the plugin finishes sending it first.
+
+If you change the note of a comment you already sent, the comment on
+Overleaf is changed to match: the note gets a line under it again until the
+change is sent. This works for comments only; changing the replacement of a
+sent suggested edit does not change it on Overleaf.
+
+Each note is placed in the LaTeX source like this:
+
+1. Overleaf's SyncTeX tells the plugin which file and line the highlight came from.
+2. The plugin searches that area of the current source for the highlighted
+   text, allowing for line breaks, ligatures, hyphenation and LaTeX commands
+   such as `\emph{...}`.
+3. If the text cannot be found, the comment is attached to the whole line and
+   starts with the highlighted words.
+
+The search runs on the source as it is now, so a note still lands on the
+right words when collaborators have changed the file since your PDF was
+compiled. The SyncTeX line comes from your (older) PDF and is only used to
+choose between repeated passages and for the whole-line fallback.
+
+The report after sending says how many notes could not be matched word for
+word. A suggested edit is sent as a tracked change, which collaborators can
+accept or reject, when you have edit access, the project has track changes (a
+paid Overleaf feature) and the passage matched exactly (for a suggestion made on the LaTeX source:
+the source has not changed since). Otherwise it is
+posted as a comment saying "Suggested replacement: …". The plugin never
+changes the source without track changes.
+
+Notes that could not be sent stay on the reader and are retried next time.
+
+**Export notes** works with a sharing link alone, for example when you
+review a paper you are not a collaborator on. It lists every note with the
+LaTeX file and line it refers to (found the same way as above), the page,
+the highlighted text and your note or suggested replacement. The reader
+shows a QR code; on the phone you can copy the list, download it or start an
+email with it. It is also saved as a text file next to the PDF. Without a
+connection to Overleaf the list gives page numbers only.
+
+**List comments** lists the project's open comments in page order. Opening one
+shows the thread; **Show on p. N** turns to that page and marks the commented
+words; you can also reply or resolve. Overleaf shows comments only to
+collaborators, so this and **Import Overleaf comments to PDF** need your account.
+
+**Import Overleaf comments to PDF** downloads collaborators' open comments and shows them on the PDF itself,
+as normal highlighted notes; tap one to read the thread. To fetch them
+every time a PDF is downloaded or updated, turn on **Settings → Import Overleaf
+comments when downloading a PDF**. Fetching reads the LaTeX files that have
+comments and asks Overleaf where each comment is in the PDF. The message
+shows how far it has come; tap it to stop
+(a new PDF is still kept). Comments whose text cannot be found on the page
+(for example in a formula, figure or reference, or text changed since this
+PDF) are left out; they are still listed under **List comments**. Comments
+shown this way are never sent back or exported, and deleting one on the
+reader only hides it until the next fetch.
+
+If your Overleaf login has expired, the plugin says so and offers to connect
+again.
+
+## Gestures
+
+**Overleaf projects**, **Send notes to Overleaf**, **Update Overleaf PDF**,
+**List Overleaf comments**, **Import Overleaf comments to PDF** and **Export notes on
+Overleaf PDF** can be
+assigned to gestures under KOReader's gesture settings.
+
+## Development
+
+The code is split so that the network and matching code runs outside
+KOReader:
+
+- `ol/client.lua`: HTTP endpoints (login check, project list, compile, download, SyncTeX, comments)
+- `ol/realtime.lua`: Overleaf's real-time channel (socket.io 0.9 over HTTP long-polling), used to read and change source text
+- `ol/anchor.lua`: finds PDF text in the LaTeX source
+- `ol/feedback.lua`: turns notes into comments and edits
+- `ol/comments.lua`: loads existing comments and finds them in the PDF
+- `ol/pairing.lua`: the QR code and local web page, for connecting and for exporting notes
+- `main.lua`: KOReader menus and dialogs
+
+Tests run with the `luajit` that ships with KOReader's Linux build, from
+KOReader's directory:
+
+```sh
+./luajit /path/to/repo/tests/unit.lua /path/to/repo
+./luajit /path/to/repo/tests/live_read.lua /path/to/repo cookie.txt <project-id>
+# Writes to the project. Use a throwaway project:
+./luajit /path/to/repo/tests/live_write.lua /path/to/repo cookie.txt <project-id>
+```
+
+## Known limitations
+
+- In testing, an emoji inserted through the plugin was stored by Overleaf as
+  `��`. Avoid emoji and other characters outside the Basic Multilingual Plane
+  in suggested edits.
+- Free-form editing of the LaTeX source is not supported, only replacing a
+  highlighted passage.
+- Only overleaf.com is supported, not self-hosted Overleaf servers.
