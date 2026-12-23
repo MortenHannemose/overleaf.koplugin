@@ -190,7 +190,13 @@ KOReader:
 - `ol/feedback.lua`: turns notes into comments and edits
 - `ol/comments.lua`: loads existing comments and finds them in the PDF
 - `ol/pairing.lua`: the QR code and local web page, for connecting and for exporting notes
-- `main.lua`: KOReader menus and dialogs
+- `ol/notes.lua`: which highlights are notes, and which still have to be sent
+- `main.lua`: menu, gestures and stored settings; adds the methods from `ol/app/`:
+  - `session.lua`: the account and sharing links, and running network jobs
+  - `projects.lua`: project list, compiling and downloading
+  - `notes.lua`: making, sending and exporting notes
+  - `comments.lua`: showing comments from Overleaf
+  - `widgets.lua`: small UI helpers
 
 Tests run with the `luajit` that ships with KOReader's Linux build, from
 KOReader's directory:

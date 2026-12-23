@@ -3,6 +3,7 @@
 --   luajit <repo>/tests/flow.lua <repo>
 local repo = arg[1]
 package.path = repo .. "/overleaf.koplugin/?.lua;" .. package.path
+G_reader_settings = { readSetting=function() end }
 local fork_fails, meanwhile, pipe
 local shown, online, reply = {}, true, "expired"
 local function any() local t = {}; return setmetatable(t, {__index=function() return function() end end}) end
@@ -17,7 +18,7 @@ local store
 local registered = {}
 local mods = {
  dispatcher={ registerAction=function(_,name,o) registered[name]=o end },
- gettext=gettext, ["ui/uimanager"]=ui, ["ui/widget/confirmbox"]=widget("confirm"), ["ui/widget/infomessage"]=widget("info"),
+ gettext=gettext, ["ui/uimanager"]=ui, ["ui/widget/confirmbox"]=widget("confirm"), ["ui/widget/infomessage"]=widget("info"),  ["ui/widget/buttondialog"]=widget("buttons"),
  ["ui/network/manager"]={ isOnline=function() return online end, isConnected=function() return online end, runWhenOnline=function(_,f) f() end },
  ["ui/trapper"]={ wrap=function(_,f) coroutine.wrap(f)() end, info=function() return true end, clear=function() end, reset=function() end, setPausedText=function() end },
  ["ui/widget/container/widgetcontainer"]={ extend=function(_,o) o.__index=o; return o end },
@@ -45,10 +46,15 @@ local mods = {
      if reply=="expired" then self.expired=true end
      return nil,"failed" end
    function s:listProjects() if reply=="ok" then return {{id="p",name="n",updated="new"}} end; return nil,"err" end
+   function s:compile() if reply=="ok" then return {build="b2",pdf_url="u",size=1} end return nil,"no pdf" end
+   function s:download() return true end
    function s:openSharedProject() return nil,"bad link" end
    return s end },
- ["ol/realtime"]={}, ["ol/comments"]={},
- ["ol/feedback"]={ open=function() return nil,"no channel" end },
+ ["ol/realtime"]={},
+ ["ol/comments"]={ load=function() return {{thread_id="t1",quoted="word",page=1,thread={messages={{content="hi"}}}}} end,
+   words=function() return {"word"} end, findOnPage=function() return {{x=1,y=1,w=1,h=1}},"word" end },
+ ["ol/feedback"]={ open=function() if reply~="ok" then return nil,"no channel" end
+   return { close=function() end, comment=function(_,_t,note) return {thread="T"..note,placement="exact"} end } end },
  ["ol/util"]={ parseIsoUtc=function(x) return x=="new" and 1e9 or 0 end, jsonEncode=function(t) return t end, jsonDecode=function(t) return t end, parseCredential=function() return {kind="cookie",value="new"} end },
 }
 table.insert(package.searchers or package.loaders, 1, function(n)
@@ -63,6 +69,7 @@ local function fresh(opts)
     delSetting=function(_,k) store[k]=nil end, flush=function() end }
   return setmetatable({ settings=settings, ui={ document={file="/x/a.pdf"}, annotation={annotations={{text="t",note="n",page=1}}}, handleEvent=function() end } }, P)
 end
+local function last() return shown[#shown] or {} end
 local fails,n=0,0
 local function check(l,c) n=n+1; if not c then fails=fails+1; print("FAIL "..l); for _,w in ipairs(shown) do print("   shown:",w.kind,w.text) end end end
 local function login() return #shown==1 and shown[1].kind=="confirm" and shown[1].text:find("login has ended",1,true) end
@@ -119,8 +126,23 @@ for _,g in ipairs{"projects","send_notes","update_pdf","comments","get_comments"
   local o=registered["overleaf_"..g]; check("gesture "..g, p["on"..o.event](p)==true and (o.general==true)==(g=="projects") and (o.reader==true)==(g~="projects")) end
 check("gestures call", table.concat(calls," ")=="showProjects:nil sendNotes:p download:p showComments:p getComments:p exportNotes:p")
 p.ui.document=nil; calls={}; p:onOverleafSendNotes(); check("gesture without project", #calls==0 and #shown==1)
+-- Whole jobs: sending, updating, comments
+p=fresh{reply="ok"}; local note=p.ui.annotation.annotations[1]; p:sendNotes("p")
+check("note sent", note.overleaf_thread=="Tn" and note.overleaf_sent_note=="n" and #p:pendingNotes()==0 and last().text:find("^Sent 1"))
+note.note="changed"; check("changed note is pending", #p:pendingNotes()==1)
+p=fresh{reply="ok"}; p:download("p"); check("update asks about unsent notes", #shown==1 and shown[1].title:find("not been sent",1,true))
+p=fresh{reply="ok"}; store.auto_comments=true; note=p.ui.annotation.annotations[1]; note.overleaf_sent=1; note.overleaf_sent_note="n"
+local kept,reloaded={text="t2",note="n2",page=1}; p.ui.annotation.annotations[2]=kept
+p.ui.bookmark={removeItem=function(_,x) for i,y in ipairs(p.ui.annotation.annotations) do if x==y then table.remove(p.ui.annotation.annotations,i) end end end}
+p.ui.reloadDocument=function() reloaded=true end
+store.projects.p.build="b1"; p:download("p","n",true)
+check("updated", reloaded and store.projects.p.build=="b2" and #p.ui.annotation.annotations==1 and kept.overleaf_build=="b1")
+p=fresh{reply="offline"}; p:download("p","n",true); check("failed update reported", #shown==1 and shown[1].text=="Could not get the PDF: no pdf")
+p=fresh{reply="ok"}; p.ui.document.getTextBoxes=function() return {} end
+p.ui.annotation.addItem=function(a,x) table.insert(a.annotations,x) end; p:getComments("p")
+check("comment imported", #p.ui.annotation.annotations==2 and p.ui.annotation.annotations[2].note=="Someone: hi" and #p:pendingNotes()==1)
+p=fresh{reply="ok"}; p:showComments("p"); check("comments listed", last().kind=="menu" and #last().item_table==1)
 -- Falling back to the PDF's own text says why
-local function last() return shown[#shown] or {} end
 p=fresh(); pcall(p.suggestEdit, p, {}, "word")
 check("suggest edit says login ended", last().kind=="input" and last().description:find("login has ended",1,true))
 p=fresh(); online=false; pcall(p.suggestEdit, p, {}, "word"); online=true

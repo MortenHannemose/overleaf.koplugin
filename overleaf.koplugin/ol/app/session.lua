@@ -1,0 +1,410 @@
+--[[--
+Part of the plugin (see main.lua): the account and sharing links, and running
+network jobs with them.
+]]
+
+local ButtonDialog = require("ui/widget/buttondialog")
+local ConfirmBox = require("ui/widget/confirmbox")
+local InfoMessage = require("ui/widget/infomessage")
+local InputDialog = require("ui/widget/inputdialog")
+local NetworkMgr = require("ui/network/manager")
+local Trapper = require("ui/trapper")
+local UIManager = require("ui/uimanager")
+local logger = require("logger")
+local ffiutil = require("ffi/util")
+local T = ffiutil.template
+local _ = require("gettext")
+local Session = require("ol/client")
+local olutil = require("ol/util")
+
+local Widgets = require("ol/app/widgets")
+local notify = Widgets.notify
+
+local Overleaf = {}
+
+-- Sessions ---------------------------------------------------------------------
+
+function Overleaf:accountSession()
+    local account = self:read("account")
+    if account then
+        return Session:new(account)
+    end
+end
+
+function Overleaf:guestSession()
+    return Session:new(self:read("guest") or {})
+end
+
+--- Whether notes can be sent, as far as known: there is an account and its
+-- login has not ended. For things the plugin does by itself; what the user
+-- asks for is always tried, as the login may work after all.
+function Overleaf:canSend()
+    local account = self:read("account")
+    return account ~= nil and not account.ended
+end
+
+--- Writes back session cookies that Overleaf renewed, and whether the
+-- account's login has ended.
+function Overleaf:keepSession(session, key)
+    if session and key == "account" and session.state.ended ~= session.expired then
+        session.state.ended = session.expired
+        session.changed = true
+    end
+    -- Not when the account was removed meanwhile (during a background send).
+    if session and session.changed and (key ~= "account" or self:read(key)) then
+        self:save(key, session.state)
+        session.changed = false
+    end
+end
+
+--- The session to read a project with: the account when it has the
+-- project, otherwise the sharing link's session, let into the project.
+-- @return session, settings key, link (when going through a sharing link)
+--   -- or nil + message
+function Overleaf:readerSession(project_id)
+    local link = (self:read("links") or {})[project_id]
+    local account = self:accountSession()
+    if account and (not link or self:listedProject(project_id)) then
+        return account, "account"
+    end
+    if not link then
+        return nil, _("This project is no longer connected.")
+    end
+    local session = self:guestSession()
+    local ok, err = session:openSharedProject(project_id, link.token)
+    self:keepSession(session, "guest")
+    if not ok then return nil, err end
+    return session, "guest", link
+end
+
+--- readerSession() inside runOnline(), telling the user when the project
+-- cannot be reached.
+function Overleaf:projectSession(project_id)
+    local session, key, link = self:readerSession(project_id)
+    if not session then
+        Trapper:clear()
+        notify(key) -- the message
+    end
+    return session, key, link
+end
+
+--- The project as it appeared in the account's last project list.
+function Overleaf:listedProject(project_id)
+    for _i, project in ipairs(self:read("listing") or {}) do
+        if project.id == project_id then return project end
+    end
+end
+
+-- Network jobs -----------------------------------------------------------------
+
+--- Runs a network job with progress messages. Inside `job`, call
+-- progress(text, fast) between steps; fast for a quick e-ink refresh. Only getting comments can be stopped
+-- (see commentProgress).
+function Overleaf:runOnline(job)
+    self:finishBackground()
+    if self.busy then
+        -- Running two jobs at once could send the same note twice.
+        notify(_("Overleaf is still busy with the previous task."), 2)
+        return
+    end
+    NetworkMgr:runWhenOnline(function()
+        -- Mark busy only here: if the user declines turning on Wi-Fi,
+        -- this never runs and nothing would clear the flag.
+        if self.busy then return end
+        self.busy = true
+        Trapper:wrap(function()
+            -- Shown when the comment progress message is tapped.
+            Trapper:setPausedText(_("Stop now?"), _("Stop"), _("Keep going"))
+            local function progress(text, fast)
+                Trapper:info(text, fast, true) -- true: tapping does nothing
+            end
+            local ok, err = pcall(job, progress)
+            Trapper:reset()
+            self.busy = false
+            if not ok then
+                logger.err("Overleaf:", err)
+                notify(T(_("Something went wrong:\n%1"), tostring(err)))
+            end
+        end)
+    end)
+end
+
+--- Runs a network job without holding up the reader: the job's session
+-- pauses before each request (see Session.pause), so KOReader handles page
+-- turns and taps in between. The job gets a progress function that does
+-- nothing. finishBackground() runs the rest at once.
+function Overleaf:runInBackground(job)
+    if self.busy then return end
+    self.busy = true
+    local co = coroutine.create(function() job(function() end) end)
+    self.background = co
+    local function step()
+        if self.background ~= co then return end -- finished by finishBackground()
+        self:resumeBackground()
+        UIManager:nextTick(step)
+    end
+    UIManager:nextTick(step)
+end
+
+function Overleaf:resumeBackground()
+    local co = self.background
+    local ok, err = coroutine.resume(co)
+    if coroutine.status(co) == "dead" then
+        self.background = nil
+        self.busy = false
+        if not ok then
+            logger.err("Overleaf:", err)
+            notify(T(_("Something went wrong:\n%1"), tostring(err)))
+        end
+    end
+end
+
+--- Runs the rest of a background job now, with a message while the reader waits.
+function Overleaf:finishBackground()
+    -- Not from inside the job itself: it could never finish there.
+    if not self.background or coroutine.running() == self.background then return end
+    local message = InfoMessage:new{ text = _("Sending notes to Overleaf…") }
+    UIManager:show(message)
+    UIManager:forceRePaint()
+    while self.background do
+        self:resumeBackground()
+    end
+    UIManager:close(message)
+end
+
+--- KOReader saves notes when a PDF is closed, when the device goes to
+-- sleep, and every few minutes. A send still running in the background is
+-- finished first, so its notes are saved as sent and not sent again; the
+-- reader waits for it.
+function Overleaf:onSaveSettings()
+    self:finishBackground()
+end
+
+--- Reports a failed request. When the account's login has run out, says so
+-- and offers to connect again instead of showing a technical error.
+-- Call from inside runOnline() or runInBackground().
+-- @param opts optional { background = true when the user did not ask for the
+--   request: an ended login is then only remembered, and reported when they
+--   next use the plugin; timeout = seconds to show the message }
+-- @return true when the login has ended
+function Overleaf:reportFailure(session, key, message, err, opts)
+    opts = opts or {}
+    if self:checkLoginEnded(session, key) then
+        if not opts.background then self:loginEnded() end
+        return true
+    end
+    notify(T(message, err), opts.timeout)
+end
+
+--- After a failed request: whether the account's login has ended. Many
+-- failures look alike, so this asks Overleaf when it is not clear yet.
+function Overleaf:checkLoginEnded(session, key)
+    if key ~= "account" or not session then return false end
+    if not session.expired then session:whoAmI() end
+    if not session.expired then return false end
+    self:keepSession(session, key)
+    return true
+end
+
+--- Why Overleaf could not be used, for things that carry on without it.
+-- Call from inside runOnline().
+function Overleaf:failureReason(session, key, err)
+    if self:checkLoginEnded(session, key) then
+        return _("your Overleaf login has ended; connect again under Overleaf → Connect")
+    end
+    return err
+end
+
+--- Runs action(session), keeps the session, and reports a failure with
+-- `message` (see reportFailure()). The error "cancelled" is not reported: the
+-- user stopped it.
+-- @return what action returned, or nil + whether the login has ended
+function Overleaf:try(session, key, message, action, opts)
+    local result, err = action(session)
+    self:keepSession(session, key)
+    if result then return result end
+    Trapper:clear()
+    if err == "cancelled" then return nil end
+    return nil, self:reportFailure(session, key, message, err, opts)
+end
+
+--- Offers to connect again after Overleaf ended the login.
+function Overleaf:loginEnded()
+    UIManager:show(ConfirmBox:new{
+        text = _("Your Overleaf login has ended. Overleaf ends a login after 5 days without use, or when you log out in the browser it was copied from.\n\nConnect again from a computer to send notes. Your notes stay on this device."),
+        ok_text = _("Connect"),
+        cancel_text = _("Later"),
+        ok_callback = function() self:pair() end,
+    })
+end
+
+--- Runs action(session) with the account in a subprocess, so a slow
+-- connection does not hold up the reader, and keeps the session afterwards.
+-- @param action function(session) returning a result that can be written as
+--   JSON, or nil + message
+-- @param on_done function(result, message, whether the login has ended),
+--   not called when this screen was closed meanwhile
+function Overleaf:inSubprocess(action, on_done)
+    local session = self:accountSession()
+    local account, cookie = session.state, session.state.cookie
+
+    local function run()
+        local own = Session:new{ cookie = cookie, gclb = account.gclb }
+        local result, err = action(own)
+        return olutil.jsonEncode({ result = result, err = err, expired = own.expired == true,
+            cookie = own.state.cookie, gclb = own.state.gclb })
+    end
+    local function finish(text)
+        if self.closed then return end
+        local answer = olutil.jsonDecode(text)
+        if not answer then return on_done(nil, "no answer") end
+        -- Not when the account was removed or replaced meanwhile.
+        if self:read("account") ~= account then return on_done(nil, "the account has changed") end
+        -- Not when the cookie was renewed meanwhile.
+        if (answer.result or answer.expired) and account.cookie == cookie then
+            session.changed = answer.cookie ~= account.cookie or answer.gclb ~= account.gclb
+            account.cookie, account.gclb = answer.cookie, answer.gclb
+            session.expired = answer.expired or nil
+            self:keepSession(session, "account")
+        end
+        on_done(answer.result, answer.err, answer.expired)
+    end
+
+    local pid, fd = ffiutil.runInSubProcess(function(_pid, child_fd)
+        ffiutil.writeToFD(child_fd, run(), true)
+    end, true)
+    if not pid then
+        logger.warn("Overleaf: could not start a subprocess:", fd)
+        return finish(run())
+    end
+    local polls = 0
+    local function poll()
+        local done = ffiutil.isSubProcessDone(pid)
+        -- Read as soon as there is something: a long answer does not fit in
+        -- the pipe, and the subprocess waits until it is read.
+        if done or (ffiutil.getNonBlockingReadSize(fd) or 0) > 0 then
+            local text = ffiutil.readAllFromFD(fd) -- also closes it
+            if not done then ffiutil.isSubProcessDone(pid, true) end
+            finish(text)
+            return
+        end
+        polls = polls + 1
+        if polls == 120 then ffiutil.terminateSubProcess(pid) end -- hangs
+        UIManager:scheduleIn(0.5, poll)
+    end
+    UIManager:scheduleIn(0.5, poll)
+end
+
+--- Overleaf ends a login after 5 days without use, and copying a new one
+-- needs a computer, so use it whenever Wi-Fi comes on. An ended login is
+-- only remembered here; the user hears of it when they next use the plugin.
+-- @param on_done function() called afterwards, unless this screen was closed
+function Overleaf:renewLogin(on_done)
+    if self.busy or not self:read("account") then return on_done() end
+    self:inSubprocess(function(session) return session:whoAmI(10) end, function() on_done() end)
+end
+
+--- The reader or file manager this instance belongs to was closed; the next
+-- one has its own instance, whose settings must not be overwritten.
+function Overleaf:onCloseWidget()
+    self.closed = true
+end
+
+-- Connecting -----------------------------------------------------------------
+
+--- Checks and stores a pasted sharing link or cookie.
+-- @return success, message for the user
+function Overleaf:addCredential(text)
+    local credential = olutil.parseCredential(text)
+    if not credential then
+        return false, _("This is neither an Overleaf sharing link nor a session cookie.")
+    end
+
+    if credential.kind == "cookie" then
+        local state = { cookie = credential.value }
+        local session = Session:new(state)
+        local me, err = session:whoAmI()
+        if not me then
+            logger.info("Overleaf: cookie rejected:", err)
+            return false, _("Overleaf did not accept this cookie. It may have expired; log in again and copy a fresh one.")
+        end
+        state.email = me.email
+        self.settings:delSetting("listing") -- the old account's projects
+        self:save("account", state)
+        self.auto_send_paused = false -- see autoSend()
+        return true, T(_("Connected as %1."), me.email)
+    end
+
+    local session = self:guestSession()
+    local ok, err = session:openSharedProject(credential.project_id, credential.token)
+    local name
+    if ok then
+        name, err = session:projectName(credential.project_id)
+    end
+    self:keepSession(session, "guest")
+    if not name then
+        return false, T(_("Could not open this sharing link: %1"), err)
+    end
+    local links = self:read("links") or {}
+    links[credential.project_id] = { token = credential.token, name = name }
+    self:save("links", links)
+    return true, T(_("Added project \"%1\"."), name)
+end
+
+function Overleaf:pair()
+    NetworkMgr:runWhenOnline(function()
+        local ok, err = require("ol/pairing"):start(
+            function(text) return self:addCredential(text) end,
+            function(success, message)
+                if success then notify(message) end
+            end)
+        if not ok then notify(err) end
+    end)
+end
+
+function Overleaf:typeCredential()
+    local dialog
+    dialog = InputDialog:new{
+        title = _("Sharing link or session cookie"),
+        input_hint = "https://www.overleaf.com/project/…/share#…",
+        buttons = { {
+            { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
+            {
+                text = _("Add"),
+                is_enter_default = true,
+                callback = function()
+                    local text = dialog:getInputText()
+                    UIManager:close(dialog)
+                    self:runOnline(function(progress)
+                        progress(_("Checking with Overleaf…"))
+                        local _ok, message = self:addCredential(text)
+                        Trapper:clear()
+                        notify(message)
+                    end)
+                end,
+            },
+        } },
+    }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+
+function Overleaf:showLinks()
+    local links = self:read("links") or {}
+    local buttons = {}
+    local dialog
+    for id, link in pairs(links) do
+        table.insert(buttons, { {
+            text = T(_("Remove \"%1\""), link.name),
+            callback = function()
+                links[id] = nil
+                self:save("links", links)
+                UIManager:close(dialog)
+            end,
+        } })
+    end
+    dialog = ButtonDialog:new{ title = _("Projects added by sharing link"), buttons = buttons }
+    UIManager:show(dialog)
+end
+
+return Overleaf

@@ -1,0 +1,42 @@
+--[[--
+Which highlights are notes, and which of them still have to be sent. See
+"Stored state" in main.lua for the fields the plugin adds to highlights.
+
+No dependency on KOReader's UI.
+]]
+
+local Notes = {}
+
+--- Whether a highlight is a note or suggested edit made on the reader.
+function Notes.isNote(item)
+    return item.text and item.text ~= "" and not item.overleaf_imported
+        and (item.overleaf_replacement or (item.note and item.note ~= "")) and true or false
+end
+
+--- Whether a note still has to be sent: it never was, or it is a sent
+-- comment whose note was changed since.
+function Notes.isPending(item)
+    if not Notes.isNote(item) then return false end
+    if not item.overleaf_sent then return true end
+    return item.overleaf_sent_note ~= nil and item.note ~= item.overleaf_sent_note
+end
+
+--- The notes that still have to be sent.
+function Notes.pendingNotes(annotations)
+    local pending = {}
+    for _i, item in ipairs(annotations or {}) do
+        if Notes.isPending(item) then table.insert(pending, item) end
+    end
+    return pending
+end
+
+--- All notes and suggested edits, sent or not.
+function Notes.allNotes(annotations)
+    local notes = {}
+    for _i, item in ipairs(annotations or {}) do
+        if Notes.isNote(item) then table.insert(notes, item) end
+    end
+    return notes
+end
+
+return Notes
