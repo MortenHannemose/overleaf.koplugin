@@ -72,7 +72,7 @@ The login gives full access to your Overleaf account, so keep in mind:
 ## Reading
 
 **Overleaf → Projects** lists your projects and the ones added by sharing
-link. Choosing a project you have already downloaded opens your copy. If
+link. The last known list is shown at once and refreshed while you look at it. Choosing a project you have already downloaded opens your copy. If
 Overleaf reports changes since that copy (the list shows "changed"), you are
 asked whether to download the latest version first. Projects you have not
 downloaded yet are compiled on Overleaf and saved in the download folder (by

@@ -432,54 +432,70 @@ function Overleaf:loginEnded()
     })
 end
 
---- Overleaf ends a login after 5 days without use, and copying a new one
--- needs a computer, so use it whenever Wi-Fi comes on. An ended login is
--- only remembered here; the user hears of it when they next use the plugin.
--- Runs in a subprocess, so a slow connection does not hold up the reader.
--- @param on_done function() called afterwards, unless this screen was closed
-function Overleaf:renewLogin(on_done)
+--- Runs action(session) with the account in a subprocess, so a slow
+-- connection does not hold up the reader, and keeps the session afterwards.
+-- @param action function(session) returning a result that can be written as
+--   JSON, or nil + message
+-- @param on_done function(result, message, whether the login has ended),
+--   not called when this screen was closed meanwhile
+function Overleaf:inSubprocess(action, on_done)
     local session = self:accountSession()
-    if not session or self.busy then return on_done() end
     local account, cookie = session.state, session.state.cookie
 
-    local function check()
+    local function run()
         local own = Session:new{ cookie = cookie, gclb = account.gclb }
-        local ok = own:whoAmI(10) ~= nil
-        return olutil.jsonEncode({ ok = ok, expired = own.expired == true,
+        local result, err = action(own)
+        return olutil.jsonEncode({ result = result, err = err, expired = own.expired == true,
             cookie = own.state.cookie, gclb = own.state.gclb })
     end
-    local function finish(answer)
+    local function finish(text)
         if self.closed then return end
-        local result = olutil.jsonDecode(answer)
-        -- Not when the account was replaced, or its cookie renewed, meanwhile.
-        if result and (result.ok or result.expired)
-            and self:read("account") == account and account.cookie == cookie then
-            session.changed = result.cookie ~= account.cookie or result.gclb ~= account.gclb
-            account.cookie, account.gclb = result.cookie, result.gclb
-            session.expired = result.expired or nil
+        local answer = olutil.jsonDecode(text)
+        if not answer then return on_done(nil, "no answer") end
+        -- Not when the account was removed or replaced meanwhile.
+        if self:read("account") ~= account then return on_done(nil, "the account has changed") end
+        -- Not when the cookie was renewed meanwhile.
+        if (answer.result or answer.expired) and account.cookie == cookie then
+            session.changed = answer.cookie ~= account.cookie or answer.gclb ~= account.gclb
+            account.cookie, account.gclb = answer.cookie, answer.gclb
+            session.expired = answer.expired or nil
             self:keepSession(session, "account")
         end
-        on_done()
+        on_done(answer.result, answer.err, answer.expired)
     end
 
     local pid, fd = ffiutil.runInSubProcess(function(_pid, child_fd)
-        ffiutil.writeToFD(child_fd, check(), true)
+        ffiutil.writeToFD(child_fd, run(), true)
     end, true)
     if not pid then
         logger.warn("Overleaf: could not start a subprocess:", fd)
-        return finish(check())
+        return finish(run())
     end
     local polls = 0
     local function poll()
-        if ffiutil.isSubProcessDone(pid) then
-            finish(ffiutil.readAllFromFD(fd)) -- also closes it
+        local done = ffiutil.isSubProcessDone(pid)
+        -- Read as soon as there is something: a long answer does not fit in
+        -- the pipe, and the subprocess waits until it is read.
+        if done or (ffiutil.getNonBlockingReadSize(fd) or 0) > 0 then
+            local text = ffiutil.readAllFromFD(fd) -- also closes it
+            if not done then ffiutil.isSubProcessDone(pid, true) end
+            finish(text)
             return
         end
         polls = polls + 1
-        if polls == 60 then ffiutil.terminateSubProcess(pid) end -- hangs
-        UIManager:scheduleIn(1, poll)
+        if polls == 120 then ffiutil.terminateSubProcess(pid) end -- hangs
+        UIManager:scheduleIn(0.5, poll)
     end
-    UIManager:scheduleIn(1, poll)
+    UIManager:scheduleIn(0.5, poll)
+end
+
+--- Overleaf ends a login after 5 days without use, and copying a new one
+-- needs a computer, so use it whenever Wi-Fi comes on. An ended login is
+-- only remembered here; the user hears of it when they next use the plugin.
+-- @param on_done function() called afterwards, unless this screen was closed
+function Overleaf:renewLogin(on_done)
+    if self.busy or not self:read("account") then return on_done() end
+    self:inSubprocess(function(session) return session:whoAmI(10) end, function() on_done() end)
 end
 
 --- The reader or file manager this instance belongs to was closed; the next
@@ -888,20 +904,46 @@ function Overleaf:showProjects()
         notify(_("Nothing connected yet.\n\nUse Overleaf → Connect to add a sharing link or your account."))
         return
     end
-    if self:read("account") and NetworkMgr:isOnline() then
+    if not (self:read("account") and NetworkMgr:isOnline()) then
+        self:showProjectMenu()
+    elseif self:read("listing") then
+        self:refreshProjects(self:showProjectMenu(_("Overleaf projects (refreshing…)")))
+    else
         self:runOnline(function(progress)
             progress(_("Loading projects…"))
             local projects, ended = self:try(self:accountSession(), "account",
-                _("Could not refresh the project list: %1\n\nShowing the last known list."),
+                _("Could not load the project list: %1"),
                 function(session) return session:listProjects() end, { timeout = 4 })
             if ended then return end
             Trapper:clear()
             if projects then self:save("listing", projects) end
             self:showProjectMenu()
         end)
-    else
-        self:showProjectMenu()
     end
+end
+
+--- Refreshes the project list while the last known one is shown.
+-- @param list what showProjectMenu() returned
+function Overleaf:refreshProjects(list)
+    list.refreshing = true
+    self:inSubprocess(function(session)
+        local projects, err = session:listProjects()
+        if not projects and not session.expired then session:whoAmI(10) end
+        return projects, err
+    end, function(projects, err, ended)
+        list.refreshing = false
+        if projects then
+            self:save("listing", projects)
+        else
+            logger.info("Overleaf: could not refresh the project list:", err)
+        end
+        if list.shown then
+            list.update(projects and _("Overleaf projects") or _("Overleaf projects (could not refresh)"))
+            -- Only while the list is there: otherwise the user has moved on.
+            if ended then self:loginEnded() end
+        end
+        if list.on_refreshed then list.on_refreshed() end
+    end)
 end
 
 --- True when Overleaf reports changes made after the copy was downloaded.
@@ -911,10 +953,11 @@ function Overleaf:hasNewerVersion(project_id, record)
     return updated ~= nil and record.downloaded ~= nil and updated > record.downloaded + 60
 end
 
-function Overleaf:showProjectMenu()
+--- The project list as menu items.
+-- @param choose function(id, name, whether there is a downloaded copy)
+function Overleaf:projectItems(choose)
     local downloaded = self:read("projects") or {}
     local items, seen = {}, {}
-    local menu
     local function add(id, name, via_link)
         if seen[id] then return end
         seen[id] = true
@@ -931,10 +974,7 @@ function Overleaf:showProjectMenu()
         table.insert(items, {
             text = name,
             mandatory = status,
-            callback = function()
-                UIManager:close(menu)
-                self:openProject(id, name, have_file and record)
-            end,
+            callback = function() choose(id, name, have_file) end,
         })
     end
     for id, link in pairs(self:read("links") or {}) do
@@ -943,7 +983,53 @@ function Overleaf:showProjectMenu()
     for _i, project in ipairs(self:read("listing") or {}) do
         add(project.id, project.name)
     end
-    menu = showMenu(_("Overleaf projects"), items)
+    return items
+end
+
+--- @return { shown = whether it is still open, update = function(title)
+--   listing the projects anew }; see refreshProjects() for the other fields
+function Overleaf:showProjectMenu(title)
+    local list = { shown = true }
+    local menu
+    local function choose(id, name, have_file)
+        UIManager:close(menu)
+        local function open()
+            self:openProject(id, name, have_file and self:read("projects")[id])
+        end
+        if have_file and list.refreshing then
+            self:afterRefresh(list, open)
+        else
+            open()
+        end
+    end
+    menu = showMenu(title or _("Overleaf projects"), self:projectItems(choose))
+    local on_close_widget = menu.onCloseWidget
+    menu.onCloseWidget = function(...)
+        list.shown = false
+        if on_close_widget then return on_close_widget(...) end
+    end
+    list.update = function(new_title)
+        menu:switchItemTable(new_title, self:projectItems(choose), -1) -- -1: stay on this page
+    end
+    return list
+end
+
+--- Calls open() once the list is refreshed, so that a changed project is
+-- noticed, or as soon as the user taps the message.
+function Overleaf:afterRefresh(list, open)
+    local opened = false
+    local function openOnce()
+        if opened then return end
+        opened = true
+        list.on_refreshed = nil
+        UIManager:nextTick(open) -- once the message has closed
+    end
+    local message = InfoMessage:new{
+        text = _("Checking for changes on Overleaf…\n\nTap to open your copy now."),
+        dismiss_callback = openOnce,
+    }
+    list.on_refreshed = function() UIManager:close(message) openOnce() end
+    UIManager:show(message)
 end
 
 --- Opens the downloaded copy, or downloads one. Only asks when Overleaf

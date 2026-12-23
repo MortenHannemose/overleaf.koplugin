@@ -6,10 +6,13 @@ package.path = repo .. "/overleaf.koplugin/?.lua;" .. package.path
 local fork_fails, meanwhile, pipe
 local shown, online, reply = {}, true, "expired"
 local function any() local t = {}; return setmetatable(t, {__index=function() return function() end end}) end
+local later -- when set, collects scheduled functions instead of running them
+local function runLater() local list=later; later=nil; for _,f in ipairs(list) do f() end end
 local function widget(kind) return { new=function(_, o) o.kind=kind; return o end } end
 local gettext = setmetatable({ngettext=function(a,b,n) return n==1 and a or b end},{__call=function(_,s) return s end})
 local ui = { show=function(_,w) shown[#shown+1]=w end, nextTick=function(_,f) f() end,
-  scheduleIn=function(_,_t,f) f() end, close=function() end, setDirty=function() end, forceRePaint=function() end }
+  scheduleIn=function(_,_t,f) if later then later[#later+1]=f else f() end end,
+  close=function(_,w) if w.onCloseWidget then w:onCloseWidget() end if w.dismiss_callback then w.dismiss_callback() end end, setDirty=function() end, forceRePaint=function() end }
 local store
 local mods = {
  gettext=gettext, ["ui/uimanager"]=ui, ["ui/widget/confirmbox"]=widget("confirm"), ["ui/widget/infomessage"]=widget("info"),
@@ -23,8 +26,10 @@ local mods = {
      if meanwhile then meanwhile() end
      return 1,1 end,
    writeToFD=function(_,data) pipe=data end, readAllFromFD=function() return pipe end,
-   isSubProcessDone=function() return true end, terminateSubProcess=function() end,
+   isSubProcessDone=function() return true end, getNonBlockingReadSize=function() return 0 end, terminateSubProcess=function() end,
    template=function(s,...) local a={...}; return (s:gsub("%%(%d)",function(i) return tostring(a[tonumber(i)]) end)) end },
+ ["ui/widget/menu"]={ new=function(_,o) o.kind="menu"; o.text=o.title
+   o.switchItemTable=function(m,title,items) m.text=title; m.item_table=items end; return o end },
  ["ui/widget/inputdialog"]={ new=function(_,o) o.kind="input"; o.onShowKeyboard=function() end; return o end }, datastorage={ getSettingsDir=function() return "." end },
  ["ol/pairing"]={ share=function(_,_t,_text,_f,remark) shown[#shown+1]={kind="share",text=remark} return true end },
  ["apps/filemanager/filemanagerutil"]={ abbreviate=function(x) return x end },
@@ -37,12 +42,12 @@ local mods = {
      if reply=="renewed" then state.cookie="b"; return {id=1,email="e"} end
      if reply=="expired" then self.expired=true end
      return nil,"failed" end
-   function s:listProjects() if reply=="ok" then return {} end; return nil,"err" end
+   function s:listProjects() if reply=="ok" then return {{id="p",name="n",updated="new"}} end; return nil,"err" end
    function s:openSharedProject() return nil,"bad link" end
    return s end },
  ["ol/realtime"]={}, ["ol/comments"]={},
  ["ol/feedback"]={ open=function() return nil,"no channel" end },
- ["ol/util"]={ jsonEncode=function(t) return t end, jsonDecode=function(t) return t end, parseCredential=function() return {kind="cookie",value="new"} end },
+ ["ol/util"]={ parseIsoUtc=function(x) return x=="new" and 1e9 or 0 end, jsonEncode=function(t) return t end, jsonDecode=function(t) return t end, parseCredential=function() return {kind="cookie",value="new"} end },
 }
 table.insert(package.searchers or package.loaders, 1, function(n)
   if mods[n] then return function() return mods[n] end end
@@ -80,6 +85,22 @@ p=fresh(); meanwhile=function() store.account={cookie="new"} end; p:onNetworkCon
 check("new account not touched", store.account.cookie=="new" and store.account.ended==nil)
 p=fresh(); meanwhile=function() p:onCloseWidget() end; p:onNetworkConnected(); meanwhile=nil
 check("nothing after closing", store.account.ended==nil and #shown==0)
+-- The project list: the last known one at once, refreshed behind it
+local function listed(r) local q=fresh{reply=r}; store.listing={{id="p",name="n",updated="old"}}; store.projects.p.downloaded=1e6
+  q.opened={}; q.openProject=function(o) o.opened[#o.opened+1]=o:hasNewerVersion("p",store.projects.p) end
+  later={}; q:showProjects(); return q end
+p=listed("ok"); local menu=shown[1]
+check("old list shown at once", #shown==1 and menu.kind=="menu" and menu.text:find("refreshing",1,true))
+runLater(); check("list refreshed in place", #shown==1 and menu.text=="Overleaf projects" and menu.item_table[1].mandatory=="changed")
+menu.item_table[1].callback(); check("opens after refresh", #p.opened==1 and p.opened[1]==true)
+p=listed("ok"); shown[1].item_table[1].callback(); check("waits for the refresh", #p.opened==0 and shown[2].kind=="info")
+runLater(); check("then notices the change, once", #p.opened==1 and p.opened[1]==true)
+p=listed("ok"); shown[1].item_table[1].callback(); ui:close(shown[2]); check("tap opens now", #p.opened==1 and p.opened[1]==false)
+runLater(); check("not opened again", #p.opened==1)
+p=listed("offline"); runLater(); check("failed refresh in the title", #shown==1 and shown[1].text:find("could not refresh",1,true) and #shown[1].item_table==1)
+p=listed("expired"); runLater(); check("list open: login ended reported", #shown==2 and shown[2].text:find("login has ended",1,true))
+p=listed("expired"); ui:close(shown[1]); runLater(); check("list closed: silent", #shown==1 and store.account.ended==true)
+p=fresh{reply="ok"}; p:showProjects(); check("first time loads the list", #shown==1 and shown[1].kind=="menu" and #shown[1].item_table==1)
 -- Falling back to the PDF's own text says why
 local function last() return shown[#shown] or {} end
 p=fresh(); pcall(p.suggestEdit, p, {}, "word")
