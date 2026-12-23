@@ -38,6 +38,9 @@ local Realtime = require("ol/realtime")
 local Session = require("ol/client")
 local olutil = require("ol/util")
 
+local function notify(text, timeout)
+    UIManager:show(InfoMessage:new{ text = text, timeout = timeout })
+end
 
 local Overleaf = WidgetContainer:extend{
     name = "overleaf",
@@ -129,7 +132,8 @@ end
 
 -- Stored state ---------------------------------------------------------------
 --
--- account:  { cookie, gclb, email }       the logged-in session, if any
+-- account:  { cookie, gclb, email, ended } the logged-in session, if any;
+--             ended is true once Overleaf was found to have ended the login
 -- guest:    { cookie, gclb }              anonymous session used for sharing links
 -- links:    { [project_id] = { token, name } }
 -- projects: { [project_id] = { name, file, build, clsi_server, downloaded,
@@ -175,8 +179,21 @@ function Overleaf:guestSession()
     return Session:new(self:read("guest") or {})
 end
 
---- Writes back session cookies that Overleaf renewed.
+--- Whether notes can be sent, as far as known: there is an account and its
+-- login has not ended. For things the plugin does by itself; what the user
+-- asks for is always tried, as the login may work after all.
+function Overleaf:canSend()
+    local account = self:read("account")
+    return account ~= nil and not account.ended
+end
+
+--- Writes back session cookies that Overleaf renewed, and whether the
+-- account's login has ended.
 function Overleaf:keepSession(session, key)
+    if session and key == "account" and session.state.ended ~= session.expired then
+        session.state.ended = session.expired
+        session.changed = true
+    end
     -- Not when the account was removed meanwhile (during a background send).
     if session and session.changed and (key ~= "account" or self:read(key)) then
         self:save(key, session.state)
@@ -256,10 +273,6 @@ local function commentProgress(kind, step, total)
         and T(_("Getting comments: reading file %1 of %2…"), step, total)
         or T(_("Getting comments: finding comment %1 of %2 in the PDF…"), step, total)
     return Trapper:info(text .. "\n\n" .. _("Tap to stop."), step > 1)
-end
-
-local function notify(text, timeout)
-    UIManager:show(InfoMessage:new{ text = text, timeout = timeout })
 end
 
 --- Shows a full-screen list.
@@ -363,13 +376,16 @@ end
 --- Reports a failed request. When the account's login has run out, says so
 -- and offers to connect again instead of showing a technical error.
 -- Call from inside runOnline() or runInBackground().
-function Overleaf:reportFailure(session, key, message, err)
+-- @param background true when the user did not ask for the request: an ended
+--   login is then only remembered, and reported when they next use the plugin
+function Overleaf:reportFailure(session, key, message, err, background)
     if key == "account" and session and not session.expired then
         -- Many failures look alike; ask Overleaf whether we are still logged in.
         session:whoAmI()
     end
     if key == "account" and session and session.expired then
-        self:loginEnded()
+        self:keepSession(session, key)
+        if not background then self:loginEnded() end
         return
     end
     notify(T(message, err))
@@ -386,14 +402,13 @@ function Overleaf:loginEnded()
 end
 
 --- Overleaf ends a login after 5 days without use, and copying a new one
--- needs a computer, so use it whenever Wi-Fi comes on.
+-- needs a computer, so use it whenever Wi-Fi comes on. An ended login is
+-- only remembered here; the user hears of it when they next use the plugin.
 function Overleaf:renewLogin()
     local session = self:accountSession()
     if not session or self.busy then return end
-    if session:whoAmI(10) then
+    if session:whoAmI(10) or session.expired then
         self:keepSession(session, "account")
-    elseif session.expired then
-        self:loginEnded()
     end
 end
 
@@ -646,8 +661,9 @@ function Overleaf:connectMenuItems()
         {
             text_func = function()
                 local account = self:read("account")
-                return account and T(_("Account: %1"), account.email or _("connected"))
-                    or _("Account: not connected")
+                if not account then return _("Account: not connected") end
+                return T(account.ended and _("Account: %1 (login ended)") or _("Account: %1"),
+                    account.email or _("connected"))
             end,
             enabled_func = function() return self:read("account") ~= nil end,
             keep_menu_open = true,
@@ -713,6 +729,7 @@ function Overleaf:addCredential(text)
         state.email = me.email
         self.settings:delSetting("listing") -- the old account's projects
         self:save("account", state)
+        self.auto_send_paused = false -- see autoSend()
         return true, T(_("Connected as %1."), me.email)
     end
 
@@ -807,6 +824,7 @@ function Overleaf:showProjects()
             else
                 if not session.expired then session:whoAmI() end
                 if session.expired then
+                    self:keepSession(session, "account")
                     self:loginEnded()
                     return
                 end
@@ -1429,7 +1447,7 @@ function Overleaf:sendNotes(project_id, on_done, background)
             if feedback then feedback:close() end
             self:keepSession(session, "account")
             Trapper:clear()
-            self:reportFailure(session, "account", _("Could not send notes: %1"), err)
+            self:reportFailure(session, "account", _("Could not send notes: %1"), err, background)
             return
         end
 
@@ -1507,7 +1525,7 @@ end
 --- Called when a PDF is closed: remembers unsent notes, to offer sending
 -- them once the next screen is up.
 function Overleaf:onCloseDocument()
-    if self.ui.reloading or self:read("ask_on_close") == false or not self:read("account") then
+    if self.ui.reloading or self:read("ask_on_close") == false or not self:canSend() then
         return
     end
     local project_id = self:currentProject()
@@ -1541,7 +1559,7 @@ end
 -- background. Never turns Wi-Fi on.
 function Overleaf:autoSend()
     if not self:read("auto_send") or self.busy or self.auto_send_paused
-        or not NetworkMgr:isConnected() or not self:read("account") then
+        or not NetworkMgr:isConnected() or not self:canSend() then
         return
     end
     local project_id = self:currentProject()
@@ -1574,12 +1592,18 @@ end
 --- When Wi-Fi comes on while reading: sends automatically, or else offers
 -- once to send unsent notes.
 function Overleaf:onNetworkConnected()
+    local was_busy = self.busy
     -- Give the connection a moment to settle before using it.
     UIManager:scheduleIn(3, function()
         self:renewLogin()
         self:autoSend()
+        -- After renewLogin(), so as not to offer it when the login has ended.
+        if not was_busy then self:offerToSendOnConnect() end
     end)
-    if self.busy or self.offered_on_connect or self:read("auto_send") or not self:read("account") then return end
+end
+
+function Overleaf:offerToSendOnConnect()
+    if self.busy or self.offered_on_connect or self:read("auto_send") or not self:canSend() then return end
     local project_id = self:currentProject()
     if not project_id then return end
     local count = #self:pendingNotes()

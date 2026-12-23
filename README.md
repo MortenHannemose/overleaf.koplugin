@@ -51,8 +51,11 @@ or cookie**.
 
 Overleaf ends a login after 5 days without use. The plugin uses it whenever
 the reader's Wi-Fi is on, so it lasts as long as the reader goes online at
-least every 5 days. When it does end, the plugin says why and offers to
-connect again.
+least every 5 days. When it does end, the plugin does not interrupt your
+reading: it says so, and offers to connect again, the next time you use it for
+something that needs the login. Until then it stops offering to send notes and
+sending them automatically, and **Connect** shows "login ended". Your notes
+stay on the reader.
 
 The login gives full access to your Overleaf account, so keep in mind:
 
@@ -168,9 +171,6 @@ PDF) are left out; they are still listed under **List comments**. Comments
 shown this way are never sent back or exported, and deleting one on the
 reader only hides it until the next fetch.
 
-If your Overleaf login has expired, the plugin says so and offers to connect
-again.
-
 ## Gestures
 
 **Overleaf projects**, **Send notes to Overleaf**, **Update Overleaf PDF**,
@@ -196,6 +196,7 @@ KOReader's directory:
 
 ```sh
 ./luajit /path/to/repo/tests/unit.lua /path/to/repo
+./luajit /path/to/repo/tests/flow.lua /path/to/repo
 ./luajit /path/to/repo/tests/live_read.lua /path/to/repo cookie.txt <project-id>
 # Writes to the project. Use a throwaway project:
 ./luajit /path/to/repo/tests/live_write.lua /path/to/repo cookie.txt <project-id>

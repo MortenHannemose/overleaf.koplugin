@@ -1,0 +1,61 @@
+-- Drives main.lua with stubbed KOReader modules and a fake Session, to check
+-- when the user is told about an ended login. Needs only a Lua interpreter:
+--   luajit <repo>/tests/flow.lua <repo>
+local repo = arg[1]
+package.path = repo .. "/overleaf.koplugin/?.lua;" .. package.path
+local shown, online, reply = {}, true, "expired"
+local function any() local t = {}; return setmetatable(t, {__index=function() return function() end end}) end
+local function widget(kind) return { new=function(_, o) o.kind=kind; return o end } end
+local gettext = setmetatable({ngettext=function(a,b,n) return n==1 and a or b end},{__call=function(_,s) return s end})
+local ui = { show=function(_,w) shown[#shown+1]=w end, nextTick=function(_,f) f() end,
+  scheduleIn=function(_,_t,f) f() end, close=function() end, setDirty=function() end, forceRePaint=function() end }
+local store
+local mods = {
+ gettext=gettext, ["ui/uimanager"]=ui, ["ui/widget/confirmbox"]=widget("confirm"), ["ui/widget/infomessage"]=widget("info"),
+ ["ui/network/manager"]={ isOnline=function() return online end, isConnected=function() return online end, runWhenOnline=function(_,f) f() end },
+ ["ui/trapper"]={ wrap=function(_,f) coroutine.wrap(f)() end, info=function() return true end, clear=function() end, reset=function() end, setPausedText=function() end },
+ ["ui/widget/container/widgetcontainer"]={ extend=function(_,o) o.__index=o; return o end },
+ device={screen=any()}, ["ffi/util"]={ template=function(s,...) local a={...}; return (s:gsub("%%(%d)",function(i) return tostring(a[tonumber(i)]) end)) end },
+ ["libs/libkoreader-lfs"]={ attributes=function() return "file" end },
+ util={ arrayContains=function(t,x) for _,v in ipairs(t) do if v==x then return true end end end },
+ ["ol/client"]={ new=function(_,state)
+   local s={state=state,changed=false}
+   function s:whoAmI()
+     if reply=="ok" then return {id=1,email="e"} end
+     if reply=="expired" then self.expired=true end
+     return nil,"failed" end
+   function s:listProjects() if reply=="ok" then return {} end; return nil,"err" end
+   function s:openSharedProject() return nil,"bad link" end
+   return s end },
+ ["ol/realtime"]={}, ["ol/comments"]={},
+ ["ol/feedback"]={ open=function() return nil,"no channel" end },
+ ["ol/util"]={ parseCredential=function() return {kind="cookie",value="new"} end },
+}
+table.insert(package.searchers or package.loaders, 1, function(n)
+  if mods[n] then return function() return mods[n] end end
+  if not n:match("^ol/") then return function() return any() end end
+end)
+local P = dofile(repo.."/overleaf.koplugin/main.lua")
+local function fresh(opts)
+  opts=opts or {}; shown={}; reply=opts.reply or "expired"
+  store={ account={cookie="a",email="e"}, projects={p={file="/x/a.pdf",name="n"}}, auto_send=opts.auto }
+  local settings={ readSetting=function(_,k) return store[k] end, saveSetting=function(_,k,v) store[k]=v end,
+    delSetting=function(_,k) store[k]=nil end, flush=function() end }
+  return setmetatable({ settings=settings, ui={ document={file="/x/a.pdf"}, annotation={annotations={{text="t",note="n",page=1}}}, handleEvent=function() end } }, P)
+end
+local fails,n=0,0
+local function check(l,c) n=n+1; if not c then fails=fails+1; print("FAIL "..l); for _,w in ipairs(shown) do print("   shown:",w.kind,w.text) end end end
+local function login() return #shown==1 and shown[1].kind=="confirm" and shown[1].text:find("login has ended",1,true) end
+local p=fresh(); p:onNetworkConnected(); check("wifi on, expired: silent", #shown==0); check("remembered", store.account.ended==true)
+p:onCloseDocument(); check("no reminder on close", store.prompt==nil)
+p:sendNotes("p"); check("send reports login", login())
+shown={}; p:showProjects(); check("projects reports login", login())
+p=fresh{auto=true}; p:onAnnotationsModified({}); check("autosend expired: silent", #shown==0); check("autosend remembered", store.account.ended==true)
+check("not stuck busy", not p.busy)
+reply="ok"; p:addCredential("x"); check("reconnect clears", p:canSend() and not p.auto_send_paused)
+p=fresh(); p:onNetworkConnected(); reply="ok"; p:onNetworkConnected(); check("recovery offers to send", store.account.ended==nil and #shown==1 and shown[1].text:find("Wi%-Fi is on"))
+p=fresh(); p:onNetworkConnected(); reply="offline"; p:onNetworkConnected(); check("network error keeps state", store.account.ended==true and #shown==0)
+p=fresh{auto=true,reply="offline"}; p:onAnnotationsModified({}); check("other autosend failures still shown", #shown==1 and shown[1].kind=="info")
+p=fresh(); store.account=nil; p:runOnline(function() p:projectSession("p") end)
+check("projectSession message", #shown==1 and shown[1].text=="This project is no longer connected.")
+print(n.." checks, "..fails.." failed"); os.exit(fails==0 and 0 or 1)
