@@ -120,6 +120,33 @@ eq("part of a word still found", (function() local w = Anchor.find("everything",
 m = Anchor.find(src, "and very effective")
 eq("command names are not words", span(m), "and \\emph{very} effective")
 
+-- Commands that read differently in the PDF, and the words around a highlight
+local cites = table.concat({
+    "\\newcommand{\\ours}{Our Method}",                                                     -- 1
+    "As \\cref{sec:a} shows, \\ours{} beats earlier work~\\citep[see][p.~3]{smith2020,li} by far. % old \\cite{x}", -- 2
+    "The gain $g > 0$ is small \\cite{b}, but \\ours is fast \\cite{c}, and the gain grows.",  -- 3
+}, "\n")
+local function hit(selection, line, before, after)
+    local found_match = Anchor.find(cites, selection, line, before and { before = before, after = after } or nil)
+    return found_match and cites:sub(found_match.first, found_match.last), found_match
+end
+eq("starts with a reference", hit("Section 3.2 shows, Our Method beats", 2), "\\cref{sec:a} shows, \\ours{} beats")
+eq("ends with a citation", hit("beats earlier work (see Smith et al., 2020, p. 3; Li, 2021)", 2), "beats earlier work~\\citep[see][p.~3]{smith2020,li}")
+eq("formula inside", hit("The gain g > 0 is small", 3), "The gain $g > 0$ is small")
+eq("only a citation: no guessing", hit("[7]", 3), nil)
+eq("only a citation, with context", hit("[7]", 3, "but Our Method is fast", ", and the gain"), "\\cite{c}")
+eq("only a macro, with context", hit("Our Method", 3, "is small [6], but", "is fast [7]"), "\\ours")
+local again, again_match = hit("gain", 3, "is fast [7], and the", "grows.")
+eq("repeated word, with context", again_match and again_match.first, cites:find("gain grows", 1, true)); eq("still exact", again_match and again_match.exact, true)
+eq("not ambiguous with context", again_match and again_match.ambiguous, false)
+again, again_match = hit("gain", 3); eq("ambiguous without context", again_match and again_match.ambiguous, true)
+eq("comments are not text", hit("old [9]", 2), nil)
+eq("hyphenated in the PDF", hit("beats ear- lier work", 2), "beats earlier work")
+local around = Anchor.context({ { word = "a", x0 = 0, y0 = 0, x1 = 8, y1 = 8 }, { word = "b", x0 = 10, y0 = 0, x1 = 18, y1 = 8 },
+    { word = "c", x0 = 20, y0 = 0, x1 = 28, y1 = 8 } }, { { x = 9, y = 0, w = 10, h = 8 } })
+eq("context before", around.before, "a"); eq("context after", around.after, "c")
+eq("no context without a box", Anchor.context({}, nil), nil)
+
 -- Widening a source range to whole {...} groups
 local function widened(source, from, to)
     local first, last = Anchor.widen(source, source:find(from, 1, true), select(2, source:find(to, 1, true)))
@@ -302,6 +329,11 @@ fb, log = fakeFeedback(tex)
 eq("no change", fb:replace("Intro.", "Intro.").kind, "tracked"); eq("no change sends nothing", log.ops, nil)
 fb, log = fakeFeedback("same words. same words.")
 eq("ambiguous without hint becomes comment", fb:replace("same words.", "other words.").kind, "comment")
+fb, log = fakeFeedback("same words. same words.")
+eq("ambiguous on one line becomes comment", fb:replace("same words.", "other words.", { file = "main.tex", line = 1 }).kind, "comment")
+fb, log = fakeFeedback("one same words. two same words.")
+result = fb:replace("same words.", "other words.", { file = "main.tex", line = 1 }, nil, nil, { before = "words. two", after = "" })
+eq("context decides which", applied("one same words. two same words.", log.ops), "one same words. two other words.")
 
 -- Kept connection: reuse, and sending again only when nothing was answered
 local scripts, made = {}, 0

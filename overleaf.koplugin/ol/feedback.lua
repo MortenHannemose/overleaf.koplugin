@@ -47,8 +47,9 @@ end
 --- Works out which file holds the selection and where.
 -- Tries the hinted file first, then every LaTeX file in the project.
 -- Leaves the matching document joined.
+-- @param context optional words around the selection, see Anchor.find()
 -- @return doc, joined document, match -- or nil + message
-function Feedback:locate(selection, hint)
+function Feedback:locate(selection, hint, context)
     local order = {}
     local hinted = hint and self:docByPath(hint.file)
     if hinted then
@@ -65,7 +66,7 @@ function Feedback:locate(selection, hint)
     for _, doc in ipairs(order) do
         local joined, err = self.channel:joinDoc(doc.id)
         if not joined then return nil, err end
-        local match = Anchor.find(joined.text, selection, doc == hinted and hint.line or nil)
+        local match = Anchor.find(joined.text, selection, doc == hinted and hint.line or nil, context)
         if match then
             if hinted_joined then self.channel:leaveDoc(hinted.id) end
             return doc, joined, match
@@ -96,8 +97,8 @@ end
 
 --- Where a passage is in the source, without changing anything.
 -- @return { file = path, line = 1-based, placement = "exact"|"approximate"|"line" } or nil + message
-function Feedback:where(selection, hint)
-    local doc, joined, match = self:locate(selection, hint)
+function Feedback:where(selection, hint, context)
+    local doc, joined, match = self:locate(selection, hint, context)
     if not doc then return nil, joined end
     self.channel:leaveDoc(doc.id)
     return { file = doc.path, line = Anchor.lineOf(joined.text, match.first), placement = placement(match) }
@@ -106,8 +107,8 @@ end
 --- The LaTeX source of a passage, so a suggested edit can be made on the
 -- source itself instead of on the text shown in the PDF.
 -- @return { file = path, line = 1-based, text = source text } or nil + message
-function Feedback:source(selection, hint)
-    local doc, joined, match = self:locate(selection, hint)
+function Feedback:source(selection, hint, context)
+    local doc, joined, match = self:locate(selection, hint, context)
     if not doc then return nil, joined end
     -- No leaveDoc(): the caller closes the channel, which leaves it too.
     if match.line_only then
@@ -148,8 +149,8 @@ end
 -- @param note the comment
 -- @param hint optional { file = , line = } from SyncTeX
 -- @return { thread = id, file = path, placement = "exact"|"approximate"|"line" } or nil + message
-function Feedback:comment(selection, note, hint)
-    local doc, joined, match = self:locate(selection, hint)
+function Feedback:comment(selection, note, hint, context)
+    local doc, joined, match = self:locate(selection, hint, context)
     if not doc then return nil, joined end
 
     local content = note
@@ -184,7 +185,7 @@ end
 -- @param source optional: what source() returned when the suggestion was
 --   made; `replacement` is then LaTeX replacing `source.text`
 -- @return { kind = "tracked"|"comment", file = path, ... } or nil + message
-function Feedback:replace(selection, replacement, hint, note, source)
+function Feedback:replace(selection, replacement, hint, note, source, context)
     local reason
     if not self.channel:canEdit() then
         reason = "you can comment on this project but not edit it"
@@ -198,10 +199,10 @@ function Feedback:replace(selection, replacement, hint, note, source)
         if source then
             doc, joined, match = self:locateSource(source)
         else
-            doc, joined, match = self:locate(selection, hint)
+            doc, joined, match = self:locate(selection, hint, context)
         end
         if not doc and joined then return nil, joined end -- a network error
-        if doc and match.exact and (match.unique or hint) then
+        if doc and match.exact and (match.unique or hint) and not match.ambiguous then
             local old = joined.text:sub(match.first, match.last)
             local offset, removed, inserted = Anchor.minimalEdit(old, replacement)
             local position = util.byteToUtf16(joined.text, match.first + offset)
@@ -229,7 +230,7 @@ function Feedback:replace(selection, replacement, hint, note, source)
     if note and note ~= "" then
         content = content .. "\n" .. note
     end
-    local result, err = self:comment(selection, content, hint)
+    local result, err = self:comment(selection, content, hint, context)
     if not result then return nil, err end
     result.kind = "comment"
     result.reason = reason

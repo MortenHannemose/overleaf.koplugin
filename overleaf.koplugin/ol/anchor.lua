@@ -2,16 +2,18 @@
 Finds where a piece of text copied from the PDF sits in the LaTeX source.
 
 The PDF text never matches the source exactly: line breaks move, ligatures
-and quotes are typeset differently, and commands such as \emph{...} are
-invisible in the PDF. So the search runs in two passes:
+and quotes are typeset differently, commands such as \emph{...} are invisible
+in the PDF, and citations, references and formulas read differently. So:
 
- 1. "exact": the highlighted text appears literally in the source, ignoring
-    only differences in whitespace. Only such a match is safe to edit.
- 2. "fuzzy": the first and last few words of the highlight are found in the
-    source, with anything in between. Good enough to attach a comment to.
+ 1. The words of the highlight, and some around it, are aligned with those of
+    the source. Citations, references, formulas and unknown commands can stand
+    for words that cannot be known from the source.
+ 2. If the highlighted text also appears literally there, ignoring only
+    differences in whitespace, the match is "exact". Only such a match is
+    safe to edit.
 
-When the text occurs more than once, the match closest to `hint_line` (the
-line SyncTeX reported for the highlight) wins.
+When the text occurs more than once, the words around it decide, and then
+the distance to `hint_line` (the line SyncTeX reported for the highlight).
 
 No dependency on KOReader's UI.
 ]]
@@ -57,56 +59,51 @@ local function lineOf(starts, byte_index)
     return low
 end
 
---- Picks the candidate nearest the hinted line (or the first one).
--- @return the candidate, and whether it was the only one
-local function nearest(candidates, starts, hint_line)
-    if #candidates == 0 then return nil end
-    local best = candidates[1]
-    if hint_line then
-        local best_distance = math.huge
-        for _, candidate in ipairs(candidates) do
-            local distance = math.abs(lineOf(starts, candidate.first) - hint_line)
-            if distance < best_distance then
-                best, best_distance = candidate, distance
-            end
-        end
-    end
-    return best, #candidates == 1
-end
-
 -- Pass 1: literal match, ignoring whitespace differences --------------------
 
---- Collapses whitespace runs to one space, remembering where each kept
--- byte came from.
+--- Collapses whitespace runs to one space.
+-- @return the collapsed text, and a function giving the place in `source` of
+--   a byte of it
 local function collapse(source)
-    local chars, origin = {}, {}
-    local in_space = false
-    for i = 1, #source do
-        local c = source:sub(i, i)
-        if c:match("%s") then
-            if not in_space then
-                chars[#chars + 1] = " "
-                origin[#origin + 1] = i
-                in_space = true
-            end
-        else
-            chars[#chars + 1] = c
-            origin[#origin + 1] = i
-            in_space = false
-        end
+    local parts, starts, origins = {}, {}, {} -- per run of other characters
+    local length = 0
+    for first, run in source:gmatch("()(%S+)") do
+        parts[#parts + 1] = run
+        starts[#starts + 1] = length + 1
+        origins[#origins + 1] = first
+        length = length + #run + 1
     end
-    return table.concat(chars), origin
+    return table.concat(parts, " "), function(i)
+        local part = lineOf(starts, i) -- the last run that starts at or before i
+        return origins[part] + i - starts[part]
+    end
 end
 
-local function findExact(source, selection, starts, hint_line)
-    local collapsed, origin = collapse(source)
+--- Remembers a function's answers for the last source, as several notes are
+-- usually looked up in the same file.
+local function rememberLast(compute)
+    local last_source, a, b
+    return function(source)
+        if source ~= last_source then
+            a, b = compute(source)
+            last_source = source
+        end
+        return a, b
+    end
+end
+
+local collapsedSource = rememberLast(collapse)
+
+--- Every place where the selection appears literally, as { first, last };
+-- only whole words if there are any ("very", not "every").
+local function findLiteral(source, selection)
+    local collapsed, origin = collapsedSource(source)
     local needles = { selection }
     -- The PDF may have split a word across lines: "exam- ple".
     local joined = selection:gsub("(%a)%- (%a)", "%1%2")
     if joined ~= selection then
         needles[#needles + 1] = joined
     end
-    -- Whether a match is not part of a longer word: "very", not "every".
     local function isWord(i) return collapsed:sub(i, i):match("[%w\128-\255]") ~= nil end
     for _, needle in ipairs(needles) do
         local candidates, whole = {}, {}
@@ -114,24 +111,20 @@ local function findExact(source, selection, starts, hint_line)
         while true do
             local first, last = collapsed:find(needle, from, true)
             if not first then break end
-            local candidate = { first = origin[first], last = origin[last] }
+            local candidate = { first = origin(first), last = origin(last) }
             candidates[#candidates + 1] = candidate
             if not (isWord(first) and isWord(first - 1)) and not (isWord(last) and isWord(last + 1)) then
                 whole[#whole + 1] = candidate
             end
             from = first + 1
         end
-        if #whole > 0 then candidates = whole end
-        local best, unique = nearest(candidates, starts, hint_line)
-        if best then
-            best.exact = true
-            best.unique = unique
-            return best
-        end
+        if #whole > 0 then return whole end
+        if #candidates > 0 then return candidates end
     end
+    return {}
 end
 
--- Pass 2: match on the first and last words ---------------------------------
+-- Pass 2: align the words ----------------------------------------------------
 
 --- Whether the character at byte i follows an odd run of backslashes: a
 -- command name or escaped character, not a word after a line break (\\).
@@ -141,111 +134,345 @@ local function isEscaped(text, i)
     return run % 2 == 1
 end
 
---- Splits text into lowercase words with their byte ranges. Letters,
--- digits and non-ASCII bytes count as word characters. LaTeX command names
--- (\emph) are left out, as the PDF does not show them.
-local function words(text)
+-- Commands whose arguments do not appear in the text.
+local HIDDEN = {}
+for name in ([[label begin end input include includegraphics vspace hspace vskip hskip bibliography
+    bibliographystyle usepackage documentclass setlength addtolength setcounter addtocounter pagestyle
+    thispagestyle color textcolor hypertarget hyperlink phantomsection index nocite]]):gmatch("%S+") do
+    HIDDEN[name] = true
+end
+
+local MATH_ENVIRONMENTS = {}
+for name in ("equation align gather multline eqnarray displaymath math alignat flalign"):gmatch("%S+") do
+    MATH_ENVIRONMENTS[name], MATH_ENVIRONMENTS[name .. "*"] = true, true
+end
+
+--- Splits LaTeX source into what the PDF shows: { text, first, last }, with
+-- the byte range of each. Words are lowercase. What cannot be known from the
+-- source has no text but a `wild` kind: "ref" for a citation or reference,
+-- "math" for a formula, "macro" for a command without arguments.
+-- `glued` is set when no space separates a word from the one before.
+local function sourceTokens(source)
     local list = {}
-    for first, word, past in text:gmatch("()([%w\128-\255]+)()") do
-        if not isEscaped(text, first) then
-            list[#list + 1] = { text = word:lower(), first = first, last = past - 1 }
+    local n, i = #source, 1
+    local glued = false
+    local function add(token)
+        list[#list + 1] = token
+        i = token.last + 1
+    end
+    local function skipArguments(at)
+        while true do
+            local _, stop = source:find("^%s*%b[]", at)
+            if not stop then _, stop = source:find("^%b{}", at) end
+            if not stop then return at end
+            at = stop + 1
+        end
+    end
+    while i <= n do
+        local c = source:byte(i)
+        if c == 37 then -- % comment
+            i = (source:find("\n", i, true) or n) + 1
+        elseif c == 36 then -- $ formula
+            local mark = source:byte(i + 1) == 36 and "$$" or "$"
+            local stop = i + #mark
+            repeat
+                stop = source:find(mark, stop, true)
+                if stop and isEscaped(source, stop) then stop = stop + 1 else break end
+            until false
+            -- An unpaired $ must not swallow the rest of the file.
+            if stop and stop - i < 3000 then
+                add{ wild = "math", first = i, last = stop + #mark - 1 }
+            else
+                i = i + 1
+            end
+            glued = false
+        elseif c == 92 then -- \ command
+            local name = source:match("^%a+", i + 1)
+            if name then
+                local after = i + 1 + #name
+                if source:byte(after) == 42 then after = after + 1 end -- *
+                if name:find("ref$") or name:lower():find("cite", 1, true) then
+                    local stop = skipArguments(after)
+                    if stop > after then
+                        add{ wild = "ref", first = i, last = stop - 1 }
+                    else
+                        i = after
+                    end
+                    glued = false
+                elseif name == "begin" and MATH_ENVIRONMENTS[source:match("^{([^}]*)}", after) or ""] then
+                    local environment = source:match("^{([^}]*)}", after)
+                    local _, stop = source:find("\\end{" .. environment .. "}", after, true)
+                    add{ wild = "math", first = i, last = stop or after }
+                    glued = false
+                elseif HIDDEN[name] then
+                    i = skipArguments(after)
+                    if name == "textcolor" and list[#list] then glued = false end
+                elseif source:find("^{}", after) then
+                    add{ wild = "macro", first = i, last = after + 1 } -- \name{}
+                    glued = false
+                elseif source:find("^%s*[{%[]", after) then
+                    i = after -- \emph{...}: its argument is shown
+                else
+                    add{ wild = "macro", first = i, last = after - 1 }
+                    glued = false
+                end
+            elseif source:find("^\\[%(%[]", i) then
+                local close = source:byte(i + 1) == 40 and "\\)" or "\\]"
+                local _, stop = source:find(close, i + 2, true)
+                add{ wild = "math", first = i, last = stop or i + 1 }
+                glued = false
+            elseif source:find("^\\[\"'`^~=.]{?%a}?", i) then
+                -- An accent: \"i is one letter in the PDF; treat as part of the word.
+                i = i + 2
+                glued = true
+            else
+                i = i + 2
+                glued = false
+            end
+        else
+            local word = source:match("^[%w\128-\255]+", i)
+            if word then
+                add{ text = word:lower(), first = i, last = i + #word - 1, glued = glued }
+                glued = true
+            else
+                -- Braces do not separate: {\em over}fitting.
+                if c ~= 123 and c ~= 125 then glued = false end
+                i = i + 1
+            end
         end
     end
     return list
 end
 
-local function matchesAt(source_words, at, wanted, wanted_from, count)
-    for k = 0, count - 1 do
-        local word = source_words[at + k]
-        if not word or word.text ~= wanted[wanted_from + k].text then
-            return false
-        end
+sourceTokens = rememberLast(sourceTokens)
+
+--- Appends the lowercase words of text from the PDF to `list`.
+local function addWords(list, text)
+    -- Quotes, dashes, minus and the like are not words.
+    text = text:gsub("\226\128[\128-\191]", " "):gsub("\226\136\146", " ")
+    for word in text:gmatch("[%w\128-\255]+") do
+        list[#list + 1] = word:lower()
     end
-    return true
 end
 
-local function findFuzzy(source, selection, starts, hint_line)
-    local source_words = words(source)
-    local wanted = words(selection)
-    local n = #wanted
-    if n < 2 then return nil end
+-- Scores of the alignment.
+local GAP = -1.2       -- a word that only one side has
+local MISMATCH = -2    -- two different words
+local SKIP_WILD = { ref = -0.5, math = -0.5, macro = 0 } -- something unknown that shows nothing
 
-    -- For each number of words k, where the first k and the last k words occur.
-    local function ends(k)
-        local heads, tails = {}, {}
-        for at = 1, #source_words do
-            if matchesAt(source_words, at, wanted, 1, k) then
-                heads[#heads + 1] = at
-            end
-            if matchesAt(source_words, at, wanted, n - k + 1, k) then
-                tails[#tails + 1] = at + k - 1
-            end
-        end
-        return heads, tails
+local function matchScore(word)
+    return 1 + math.min(#word, 6) / 6
+end
+
+--- What a word of the PDF scores as (part of) something unknown.
+local function wildScore(kind, word, is_first)
+    if kind == "macro" then return is_first and -0.2 or -0.7 end
+    if word:find("^%d+%a?$") then return is_first and 0.7 or 0.1 end
+    if kind == "math" then return #word <= 3 and (is_first and 0.4 or 0) or -0.4 end
+    return is_first and 0.2 or -0.2 -- "Section", or a name in a citation
+end
+
+--- Aligns words from the PDF with the source: all the words, anywhere in the
+-- source, allowing for words that only one side has. (Smith-Waterman, but
+-- with the whole of `wanted`; Emacs's pdf-tools finds a clicked word in a
+-- similar way.)
+-- @param wanted list of words; a, b: the part of it that was selected, the
+--   rest being the text around it
+-- @return list of { first, last (token indexes), score }, best first, not
+--   overlapping
+local function align(tokens, wanted, a, b)
+    local m = #wanted
+    local scores, pairs_of = {}, {}
+    for i = 1, m do
+        scores[i] = matchScore(wanted[i])
+        pairs_of[i] = i > 1 and wanted[i - 1] .. wanted[i] or false -- "signifi- cant"
     end
-
-    -- First choice: both the beginning and the end are found, a plausible
-    -- distance apart.
-    local max_span = 2 * n + 10 -- LaTeX commands add words the PDF does not show
-    for k = math.min(3, n), 2, -1 do
-        local heads, tails = ends(k)
-        local candidates = {}
-        for _, head in ipairs(heads) do
-            local best_tail, best_off
-            for _, tail in ipairs(tails) do
-                local span = tail - head + 1
-                if span >= k and span <= max_span then
-                    local off = math.abs(span - n)
-                    if not best_off or off < best_off then
-                        best_tail, best_off = tail, off
+    -- For each number i of words used: best score, and the first and last
+    -- token matched with the selected part (0: none yet).
+    local function newRow() return { s = {}, first = {}, last = {} } end
+    local before, previous, row = newRow(), newRow(), newRow()
+    for i = 0, m do
+        previous.s[i], previous.first[i], previous.last[i] = i * GAP, 0, 0
+        before.s[i], before.first[i], before.last[i] = -math.huge, 0, 0
+    end
+    local found = {}
+    for j, token in ipairs(tokens) do
+        local text, wild = token.text, token.wild
+        local s, first, last = row.s, row.first, row.last
+        local ps, pfirst, plast = previous.s, previous.first, previous.last
+        s[0], first[0], last[0] = 0, 0, 0
+        local joined = token.glued and tokens[j - 1].text and tokens[j - 1].text .. text
+        local run, run_first, run_last = -math.huge, 0, 0 -- inside a wild token
+        for i = 1, m do
+            -- Leave out this token, or this word.
+            local best, f, l = ps[i] + (wild and SKIP_WILD[wild] or GAP), pfirst[i], plast[i]
+            if s[i - 1] + GAP > best then best, f, l = s[i - 1] + GAP, first[i - 1], last[i - 1] end
+            local selected = i >= a and i <= b
+            if wild then
+                local more = run + wildScore(wild, wanted[i], false)
+                local start = ps[i - 1] + wildScore(wild, wanted[i], true)
+                if start >= more then
+                    run, run_first, run_last = start, pfirst[i - 1], plast[i - 1]
+                else
+                    run = more
+                end
+                if selected then
+                    if run_first == 0 then run_first = j end
+                    run_last = j
+                end
+                if run > best then best, f, l = run, run_first, run_last end
+            else
+                local from, from_row, back
+                if text == wanted[i] then
+                    from, from_row, back = ps[i - 1] + scores[i], previous, 1
+                else
+                    from, from_row, back = ps[i - 1] + MISMATCH, previous, 1
+                    if text == pairs_of[i] and ps[i - 2] + scores[i] > from then
+                        from, back = ps[i - 2] + scores[i], 2
+                    end
+                end
+                if joined == wanted[i] and before.s[i - 1] + scores[i] > from then
+                    from, from_row, back = before.s[i - 1] + scores[i], before, 1
+                end
+                if from >= best then
+                    best, f, l = from, from_row.first[i - back], from_row.last[i - back]
+                    if selected or (back == 2 and i - 1 >= a and i - 1 <= b) then
+                        if f == 0 then f = from_row == before and j - 1 or j end
+                        l = j
                     end
                 end
             end
-            if best_tail then
-                candidates[#candidates + 1] = {
-                    first = source_words[head].first,
-                    last = source_words[best_tail].last,
-                }
-            end
+            s[i], first[i], last[i] = best, f, l
         end
-        local best, unique = nearest(candidates, starts, hint_line)
-        if best then
-            best.exact = false
-            best.unique = unique
-            return best
+        if first[m] > 0 and s[m] > 0 then
+            found[#found + 1] = { first = first[m], last = last[m], score = s[m] }
+        end
+        before, previous, row = previous, row, before
+    end
+    table.sort(found, function(x, y)
+        if x.score ~= y.score then return x.score > y.score end
+        return x.first < y.first
+    end)
+    local kept, taken = {}, {}
+    for _, candidate in ipairs(found) do
+        local free = true
+        for j = candidate.first, candidate.last do
+            if taken[j] then free = false break end
+        end
+        if free then
+            kept[#kept + 1] = candidate
+            for j = candidate.first, candidate.last do taken[j] = true end
         end
     end
+    return kept
+end
 
-    -- Otherwise anchor on just the beginning or just the end, provided
-    -- there is no doubt about which occurrence is meant.
-    for k = math.min(3, n), 2, -1 do
-        local heads, tails = ends(k)
-        local partial = {}
-        for _, head in ipairs(heads) do
-            partial[#partial + 1] = { first = source_words[head].first, last = source_words[head + k - 1].last }
-        end
-        for _, tail in ipairs(tails) do
-            partial[#partial + 1] = { first = source_words[tail - k + 1].first, last = source_words[tail].last }
-        end
-        local best, unique = nearest(partial, starts, hint_line)
-        if best and (unique or hint_line) then
-            best.exact = false
-            best.unique = unique
-            return best
+--- Picks, among candidates about as good as the best one, the nearest to
+-- the hinted line.
+-- @return the candidate, whether it is the only one, and whether another one
+--   is just as near
+local function choose(candidates, starts, hint_line)
+    local good = {}
+    for _, candidate in ipairs(candidates) do
+        if candidate.score >= candidates[1].score - 1 then good[#good + 1] = candidate end
+    end
+    if not hint_line then return good[1], #good == 1, #good > 1 end
+    local best, best_distance, ambiguous = nil, math.huge, false
+    for _, candidate in ipairs(good) do
+        local distance = math.abs(lineOf(starts, candidate.first) - hint_line)
+        if distance < best_distance then
+            best, best_distance, ambiguous = candidate, distance, false
+        elseif distance == best_distance then
+            ambiguous = true
         end
     end
+    return best, #good == 1, ambiguous
 end
 
 --- Locates `selection` (text copied from the PDF) in `source`.
 -- @param hint_line optional 1-based line number near which to look
--- @return { first = byte index, last = byte index, exact = bool, unique = bool }
---   or nil when the text cannot be found
-function Anchor.find(source, selection, hint_line)
+-- @param context optional { before = text, after = text } around the
+--   selection in the PDF, to tell repeated passages apart
+-- @return { first = byte index, last = byte index, exact = bool,
+--   unique = bool, ambiguous = bool } or nil when the text cannot be found.
+--   `exact`: the text appears literally; `ambiguous`: it was not clear which
+--   of several places near the hinted line is meant
+function Anchor.find(source, selection, hint_line, context)
     selection = cleanSelection(selection or "")
     if selection == "" then return nil end
     local starts = lineStarts(source)
-    return findExact(source, selection, starts, hint_line)
-        or findFuzzy(source, selection, starts, hint_line)
+
+    local wanted = {}
+    if context then addWords(wanted, cleanSelection(context.before or "")) end
+    local a = #wanted + 1
+    addWords(wanted, selection)
+    local b = #wanted
+    if context then addWords(wanted, cleanSelection(context.after or "")) end
+
+    local tokens, aligned = nil, {}
+    -- Without a hint this may be the wrong file, so ask for more.
+    local least = hint_line and 0.2 or 0.5
+    if b >= a then
+        tokens = sourceTokens(source)
+        local possible = 0
+        for i = 1, #wanted do possible = possible + matchScore(wanted[i]) end
+        for _, candidate in ipairs(align(tokens, wanted, a, b)) do
+            if candidate.score >= least * possible then
+                aligned[#aligned + 1] = { first = tokens[candidate.first].first,
+                    last = tokens[candidate.last].last, score = candidate.score }
+            end
+        end
+    end
+
+    -- Literal matches decide the exact range; the alignment decides which.
+    local literal = findLiteral(source, selection)
+    for _, match in ipairs(literal) do
+        match.score = 0
+        for _, other in ipairs(aligned) do
+            if match.first <= other.last and match.last >= other.first then
+                match.score = math.max(match.score, other.score)
+            end
+        end
+    end
+    table.sort(literal, function(x, y)
+        if x.score ~= y.score then return x.score > y.score end
+        return x.first < y.first
+    end)
+    local exact = #literal > 0
+    -- Unless the text around it says that it is somewhere else, where it is
+    -- not literal: "ViT" that a macro wrote, say.
+    if exact and context and aligned[1] and aligned[1].score > literal[1].score + 1 then
+        exact = false
+    end
+    if not exact and #aligned == 0 then return nil end
+    local best, unique, ambiguous = choose(exact and literal or aligned, starts, hint_line)
+    -- One of several citations, say: no guessing.
+    if not exact and ambiguous then return nil end
+    return { first = best.first, last = best.last, exact = exact, unique = unique, ambiguous = ambiguous }
+end
+
+--- The words around a highlight, for find().
+-- @param page_words list of { word, x0, y0, x1, y1 } in reading order
+-- @param boxes the highlight's rectangles { x, y, w, h } on that page
+-- @return { before = text, after = text } or nil when the highlight is not found
+function Anchor.context(page_words, boxes)
+    local first, last
+    for i, word in ipairs(page_words) do
+        local x, y = (word.x0 + word.x1) / 2, (word.y0 + word.y1) / 2
+        for _, box in ipairs(boxes or {}) do
+            if x >= box.x and x <= box.x + box.w and y >= box.y and y <= box.y + box.h then
+                first, last = first or i, i
+                break
+            end
+        end
+    end
+    if not first then return nil end
+    local function text(from, to)
+        local out = {}
+        for i = math.max(1, from), math.min(#page_words, to) do out[#out + 1] = page_words[i].word end
+        return table.concat(out, " ")
+    end
+    return { before = text(first - 8, first - 1), after = text(last + 1, last + 8) }
 end
 
 --- The byte range of a whole line, without leading/trailing whitespace.

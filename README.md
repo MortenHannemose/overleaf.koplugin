@@ -131,7 +131,10 @@ Each note is placed in the LaTeX source like this:
 1. Overleaf's SyncTeX tells the plugin which file and line the highlight came from.
 2. The plugin searches that area of the current source for the highlighted
    text, allowing for line breaks, ligatures, hyphenation and LaTeX commands
-   such as `\emph{...}`.
+   such as `\emph{...}`. Citations, references, formulas and your own macros
+   (`\cite`, `\cref`, `$x^2$`, `\ourmethod`) read differently in the PDF, so
+   they may stand for any words there. The words around the highlight tell
+   repeated passages apart.
 3. If the text cannot be found, the comment is attached to the whole line and
    starts with the highlighted words.
 

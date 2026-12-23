@@ -19,22 +19,12 @@ local Comments = require("ol/comments")
 local Widgets = require("ol/app/widgets")
 local commentProgress = Widgets.commentProgress
 local notify = Widgets.notify
+local pageWords = Widgets.pageWords
 local showMenu = Widgets.showMenu
 
 local Overleaf = {}
 
 -- Reading existing comments ----------------------------------------------------
-
---- All words on a PDF page, in reading order.
-local function pageWords(document, page)
-    local words = {}
-    for _i, line in ipairs(document:getTextBoxes(page) or {}) do
-        for _j, word in ipairs(line) do
-            table.insert(words, word)
-        end
-    end
-    return words
-end
 
 local function authorName(message)
     local user = message.user

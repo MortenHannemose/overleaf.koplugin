@@ -19,11 +19,13 @@ local ffiutil = require("ffi/util")
 local T = ffiutil.template
 local _ = require("gettext")
 local N_ = _.ngettext
+local Anchor = require("ol/anchor")
 local Feedback = require("ol/feedback")
 local Notes = require("ol/notes")
 
 local Widgets = require("ol/app/widgets")
 local notify = Widgets.notify
+local pageWords = Widgets.pageWords
 
 local Overleaf = {}
 
@@ -139,6 +141,30 @@ local function highlightPoint(item)
     end
 end
 
+--- Returns function(item) giving the words around a highlight in the PDF (see
+-- Anchor.find()) or nil, and a function to call when done. Opens the PDF if
+-- it is not the open document.
+function Overleaf:contextFinder(file)
+    local document = self.ui.document
+    local opened = false
+    local words = {}
+    if not document or document.file ~= file then
+        document = require("document/documentregistry"):openDocument(file)
+        opened = document ~= nil
+    end
+    return function(item)
+        local page = highlightPoint(item)
+        if not document or not page then return nil end
+        local ok, context = pcall(function()
+            words[page] = words[page] or pageWords(document, page)
+            return Anchor.context(words[page], item.pboxes)
+        end)
+        return ok and context or nil
+    end, function()
+        if opened then document:close() end -- also tells the registry
+    end
+end
+
 --- Returns function(item) giving the SyncTeX location { file, line } of a
 -- highlight, or nil.
 -- SyncTeX lookups need the compile the PDF came from. When Overleaf has
@@ -242,9 +268,11 @@ function Overleaf:exportNotes(project_id)
         end
         if feedback then
             local hintFor = self:hintFinder(session, project_id, record)
+            local contextFor, closePdf = self:contextFinder(record.file)
             for index, item in ipairs(items) do
-                located[index] = feedback:where(item.text, hintFor(item)) or false
+                located[index] = feedback:where(item.text, hintFor(item), contextFor(item)) or false
             end
+            closePdf()
             feedback:close()
             self:keepSession(session, key)
         end
@@ -324,7 +352,10 @@ function Overleaf:suggestEdit(highlight, selected)
         local source, reason
         local feedback, err = Feedback:open(session, project_id, true)
         if feedback then
-            source, reason = feedback:source(selected, self:hintFinder(session, project_id, record)(highlight.selected_text))
+            local contextFor, closePdf = self:contextFinder(self.ui.document.file)
+            source, reason = feedback:source(selected,
+                self:hintFinder(session, project_id, record)(highlight.selected_text), contextFor(highlight.selected_text))
+            closePdf()
             feedback:close()
         else
             reason = self:failureReason(session, "account", err)
@@ -457,6 +488,7 @@ function Overleaf:sendNotes(project_id, on_done, background)
         if not ready then return end
 
         local hintFor = self:hintFinder(session, project_id, record)
+        local contextFor, closePdf = self:contextFinder(record.file)
         local total, sent, as_comment, approximate, failed = #pending, 0, 0, 0, {}
         for index, item in ipairs(pending) do
             progress(T(_("Sending note %1 of %2…"), index, #pending))
@@ -472,12 +504,12 @@ function Overleaf:sendNotes(project_id, on_done, background)
                 -- Made on the LaTeX source: found by that text, no SyncTeX needed.
                 local hint = not item.overleaf_source and hintFor(item) or nil
                 result, send_err = feedback:replace(item.text, item.overleaf_replacement, hint,
-                    ownNote(item), item.overleaf_source)
+                    ownNote(item), item.overleaf_source, contextFor(item))
                 if result and result.kind == "comment" then
                     as_comment = as_comment + 1
                 end
             else
-                result, send_err = feedback:comment(item.text, note, hintFor(item))
+                result, send_err = feedback:comment(item.text, note, hintFor(item), contextFor(item))
             end
             if result then
                 sent = sent + 1
@@ -497,6 +529,7 @@ function Overleaf:sendNotes(project_id, on_done, background)
                 table.insert(failed, T("• %1…: %2", excerpt, send_err))
             end
         end
+        closePdf()
         if feedback then feedback:close() end
         self:keepSession(session, "account")
         Trapper:clear()

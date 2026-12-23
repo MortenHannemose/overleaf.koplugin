@@ -40,4 +40,15 @@ function Widgets.showMenu(title, items)
     return menu
 end
 
+--- All words on a PDF page, in reading order.
+function Widgets.pageWords(document, page)
+    local words = {}
+    for _i, line in ipairs(document:getTextBoxes(page) or {}) do
+        for _j, word in ipairs(line) do
+            table.insert(words, word)
+        end
+    end
+    return words
+end
+
 return Widgets

@@ -4,6 +4,7 @@
 local repo = arg[1]
 package.path = repo .. "/overleaf.koplugin/?.lua;" .. package.path
 G_reader_settings = { readSetting=function() end }
+local sent_context
 local fork_fails, meanwhile, pipe
 local shown, online, reply = {}, true, "expired"
 local function any() local t = {}; return setmetatable(t, {__index=function() return function() end end}) end
@@ -57,7 +58,7 @@ local mods = {
  ["ol/comments"]={ load=function() return {{thread_id="t1",quoted="word",page=1,thread={messages={{content="hi"}}}}} end,
    words=function() return {"word"} end, findOnPage=function() return {{x=1,y=1,w=1,h=1}},"word" end },
  ["ol/feedback"]={ open=function() if reply~="ok" then return nil,"no channel" end
-   return { close=function() end, comment=function(_,_t,note) return {thread="T"..note,placement="exact"} end } end },
+   return { close=function() end, comment=function(_,_t,note,_h,context) sent_context=context; return {thread="T"..note,placement="exact"} end } end },
  ["ol/util"]={ parseIsoUtc=function(x) return x=="new" and 1e9 or 0 end, jsonEncode=function(t) return t end, jsonDecode=function(t) return t end, parseCredential=function() return {kind="cookie",value="new"} end },
 }
 table.insert(package.searchers or package.loaders, 1, function(n)
@@ -132,6 +133,9 @@ p.ui.document=nil; calls={}; p:onOverleafSendNotes(); check("gesture without pro
 -- Whole jobs: sending, updating, comments
 p=fresh{reply="ok"}; local note=p.ui.annotation.annotations[1]; p:sendNotes("p")
 check("note sent", note.overleaf_thread=="Tn" and note.overleaf_sent_note=="n" and #p:pendingNotes()==0 and last().text:find("^Sent 1"))
+p=fresh{reply="ok"}; p.ui.document.getTextBoxes=function() return {{{word="see",x0=0,y0=0,x1=9,y1=9},{word="t",x0=10,y0=0,x1=19,y1=9},{word="here",x0=20,y0=0,x1=29,y1=9}}} end
+note=p.ui.annotation.annotations[1]; note.pboxes={{x=10,y=0,w=9,h=9}}; p:sendNotes("p")
+check("sent with the words around it", sent_context and sent_context.before=="see" and sent_context.after=="here")
 note.note="changed"; check("changed note is pending", #p:pendingNotes()==1)
 p=fresh{reply="ok"}; p:download("p"); check("update asks about unsent notes", #shown==1 and shown[1].title:find("not been sent",1,true))
 p=fresh{reply="ok"}; store.auto_comments=true; note=p.ui.annotation.annotations[1]; note.overleaf_sent=1; note.overleaf_sent_note="n"
