@@ -376,19 +376,40 @@ end
 --- Reports a failed request. When the account's login has run out, says so
 -- and offers to connect again instead of showing a technical error.
 -- Call from inside runOnline() or runInBackground().
--- @param background true when the user did not ask for the request: an ended
---   login is then only remembered, and reported when they next use the plugin
-function Overleaf:reportFailure(session, key, message, err, background)
-    if key == "account" and session and not session.expired then
-        -- Many failures look alike; ask Overleaf whether we are still logged in.
-        session:whoAmI()
+-- @param opts optional { background = true when the user did not ask for the
+--   request: an ended login is then only remembered, and reported when they
+--   next use the plugin; timeout = seconds to show the message }
+-- @return true when the login has ended
+function Overleaf:reportFailure(session, key, message, err, opts)
+    opts = opts or {}
+    if self:checkLoginEnded(session, key) then
+        if not opts.background then self:loginEnded() end
+        return true
     end
-    if key == "account" and session and session.expired then
-        self:keepSession(session, key)
-        if not background then self:loginEnded() end
-        return
-    end
-    notify(T(message, err))
+    notify(T(message, err), opts.timeout)
+end
+
+--- After a failed request: whether the account's login has ended. Many
+-- failures look alike, so this asks Overleaf when it is not clear yet.
+function Overleaf:checkLoginEnded(session, key)
+    if key ~= "account" or not session then return false end
+    if not session.expired then session:whoAmI() end
+    if not session.expired then return false end
+    self:keepSession(session, key)
+    return true
+end
+
+--- Runs action(session), keeps the session, and reports a failure with
+-- `message` (see reportFailure()). The error "cancelled" is not reported: the
+-- user stopped it.
+-- @return what action returned, or nil + whether the login has ended
+function Overleaf:try(session, key, message, action, opts)
+    local result, err = action(session)
+    self:keepSession(session, key)
+    if result then return result end
+    Trapper:clear()
+    if err == "cancelled" then return nil end
+    return nil, self:reportFailure(session, key, message, err, opts)
 end
 
 --- Offers to connect again after Overleaf ended the login.
@@ -815,21 +836,12 @@ function Overleaf:showProjects()
     if self:read("account") and NetworkMgr:isOnline() then
         self:runOnline(function(progress)
             progress(_("Loading projects…"))
-            local session = self:accountSession()
-            local projects, err = session:listProjects()
-            self:keepSession(session, "account")
+            local projects, ended = self:try(self:accountSession(), "account",
+                _("Could not refresh the project list: %1\n\nShowing the last known list."),
+                function(session) return session:listProjects() end, { timeout = 4 })
+            if ended then return end
             Trapper:clear()
-            if projects then
-                self:save("listing", projects)
-            else
-                if not session.expired then session:whoAmI() end
-                if session.expired then
-                    self:keepSession(session, "account")
-                    self:loginEnded()
-                    return
-                end
-                notify(T(_("Could not refresh the project list: %1\n\nShowing the last known list."), err), 4)
-            end
+            if projects then self:save("listing", projects) end
             self:showProjectMenu()
         end)
     else
@@ -924,16 +936,6 @@ end
 
 -- Compile and download -------------------------------------------------------
 
---- Compiles a project and returns what is needed to fetch its PDF.
--- @return compiled (or nil), error message, session, settings key
-function Overleaf:compile(project_id)
-    local session, key = self:readerSession(project_id)
-    if not session then return nil, key end
-    local compiled, err = session:compile(project_id, self:mainFile(project_id))
-    self:keepSession(session, key)
-    return compiled, err, session, key
-end
-
 --- The file chosen to build on this reader, or nil for the project's own.
 function Overleaf:mainFile(project_id)
     local record = (self:read("projects") or {})[project_id]
@@ -946,13 +948,10 @@ function Overleaf:chooseMainFile(project_id)
         progress(_("Loading the project's files…"))
         local session, key = self:projectSession(project_id)
         if not session then return end
-        local channel, err = Realtime:connect(session, project_id)
-        self:keepSession(session, key)
+        local channel = self:try(session, key, _("Could not load the project's files: %1"),
+            function() return Realtime:connect(session, project_id) end)
+        if not channel then return end
         Trapper:clear()
-        if not channel then
-            self:reportFailure(session, key, _("Could not load the project's files: %1"), err)
-            return
-        end
         local root_id, docs = channel:rootDocId(), channel:docs()
         channel:close()
 
@@ -1041,12 +1040,12 @@ function Overleaf:download(project_id, name, skip_check)
         name = name or record.name or project_id
 
         progress(T(_("Compiling \"%1\" on Overleaf…"), name))
-        local compiled, err, session, key = self:compile(project_id)
-        if not compiled then
-            Trapper:clear()
-            self:reportFailure(session, key, _("Could not get the PDF: %1"), err)
-            return
-        end
+        local session, key = self:projectSession(project_id)
+        if not session then return end
+        local compiled = self:try(session, key, _("Could not get the PDF: %1"), function()
+            return session:compile(project_id, self:mainFile(project_id))
+        end)
+        if not compiled then return end
 
         local file = record.file
         if not file then
@@ -1074,8 +1073,7 @@ function Overleaf:download(project_id, name, skip_check)
                     string.format("%.1f", size / 1e6)), true)
             end
         end
-        local ok
-        ok, err = session:download(compiled.pdf_url, temp, received)
+        local ok, err = session:download(compiled.pdf_url, temp, received)
         if not ok then
             Trapper:clear()
             notify(T(_("Could not download the PDF: %1"), err))
@@ -1436,20 +1434,23 @@ function Overleaf:sendNotes(project_id, on_done, background)
     run(self, function(progress)
         progress(_("Connecting to Overleaf…"))
         -- New notes need the editing channel; edits only the comment list.
-        local feedback, threads, err
-        if new then
-            feedback, err = Feedback:open(session, project_id)
-        end
-        if edited and (feedback or not new) then
-            threads, err = session:threads(project_id)
-        end
-        if (new and not feedback) or (edited and not threads) then
-            if feedback then feedback:close() end
-            self:keepSession(session, "account")
-            Trapper:clear()
-            self:reportFailure(session, "account", _("Could not send notes: %1"), err, background)
-            return
-        end
+        local feedback, threads
+        local ready = self:try(session, "account", _("Could not send notes: %1"), function()
+            local err
+            if new then
+                feedback, err = Feedback:open(session, project_id)
+                if not feedback then return nil, err end
+            end
+            if edited then
+                threads, err = session:threads(project_id)
+                if not threads then
+                    if feedback then feedback:close() end
+                    return nil, err
+                end
+            end
+            return true
+        end, { background = background })
+        if not ready then return end
 
         local hintFor = self:hintFinder(session, project_id, record)
         local total, sent, as_comment, approximate, failed = #pending, 0, 0, 0, {}
@@ -1700,7 +1701,6 @@ function Overleaf:placeCommentsInFile(file, list)
     return placed, missed
 end
 
---- Fetches the project's comments now and shows them on its PDF.
 --- Loads a project's open comments inside runOnline(), telling the user
 -- when that fails.
 -- @param record when given, each comment is also found in this downloaded
@@ -1715,18 +1715,16 @@ function Overleaf:loadComments(project_id, record)
         compiled = { build = record.build, clsi_server = record.clsi_server }
         recompile = function() return session:compile(project_id, self:mainFile(project_id)) end
     end
-    local list, err = Comments.load(session, project_id, compiled, recompile, commentProgress)
-    self:keepSession(session, key)
+    local message = link and _("Overleaf shows comments only to collaborators, not through a view-only sharing link.")
+        or _("Could not load comments: %1")
+    local list = self:try(session, key, message, function()
+        return Comments.load(session, project_id, compiled, recompile, commentProgress)
+    end)
     Trapper:clear()
-    if err == "cancelled" then return end
-    if not list and link then
-        notify(_("Overleaf shows comments only to collaborators, not through a view-only sharing link."))
-    elseif not list then
-        self:reportFailure(session, key, _("Could not load comments: %1"), err)
-    end
     return list, key
 end
 
+--- Fetches the project's comments now and shows them on its PDF.
 function Overleaf:getComments(project_id)
     local record = (self:read("projects") or {})[project_id]
     if not record or not record.file then return end
@@ -1804,15 +1802,10 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu)
     local function act(label, action)
         self:runOnline(function(progress)
             progress(label)
-            local session = self:accountSession()
-            local ok, err = action(session)
-            self:keepSession(session, "account")
-            Trapper:clear()
-            if ok then
+            if self:try(self:accountSession(), "account", _("That did not work: %1"), action) then
+                Trapper:clear()
                 UIManager:close(viewer)
                 notify(_("Done."), 2)
-            else
-                self:reportFailure(session, "account", _("That did not work: %1"), err)
             end
         end)
     end
