@@ -38,6 +38,7 @@ function Overleaf:init()
     self.ui.menu:registerToMainMenu(self)
     if self.ui.highlight then
         self:addHighlightButton()
+        self:addThreadOnTap()
     end
     if self.ui.view and self.ui.paging then
         self.ui.view:registerViewModule("overleaf", {
@@ -118,7 +119,9 @@ end
 --                         edit replaces, when it was made on the source
 --   overleaf_build        compile the highlight was made on, set when the PDF
 --                         was replaced while the note was still unsent
---   overleaf_imported     a collaborator's comment shown from Overleaf
+--   overleaf_imported     a collaborator's comment shown from Overleaf, with
+--                         overleaf_messages, its messages, and overleaf_doc,
+--                         the id of the source file it is in
 
 function Overleaf:read(key)
     return self.settings:readSetting(key)

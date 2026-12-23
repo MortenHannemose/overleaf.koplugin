@@ -166,7 +166,7 @@ in the dialog so you can try again. Overleaf shows comments only to
 collaborators, so this and **Comments → Import Overleaf comments to PDF** need your account.
 
 **Comments → Import Overleaf comments to PDF** downloads collaborators' open comments and shows them on the PDF itself,
-as normal highlighted notes; tap one to read the thread. To fetch them
+as normal highlighted notes; tap one to read the thread, reply or resolve it. To fetch them
 every time a PDF is downloaded or updated, turn on **Settings → Import Overleaf
 comments when downloading a PDF**. Fetching reads the LaTeX files that have
 comments and asks Overleaf where each comment is in the PDF. The message

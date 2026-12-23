@@ -160,6 +160,17 @@ q,list,m,viewer=thread(); button(viewer,"Resolve")(); local ask=last()
 check("resolve asks first", ask.kind=="confirm" and #list==2)
 reply="offline"; ask.ok_callback(); check("failed resolve changes nothing", #list==2 and #m.item_table==1 and not m.is_closed)
 reply="ok"; ask.ok_callback(); check("resolved: gone from PDF and list", #list==1 and list[1].note=="n" and m.is_closed and last().text=="Resolved.")
+-- Tapping an imported comment on the PDF
+q,list=thread(); table.remove(list,2); q.ui.document.getTextBoxes=function() return {} end
+q.ui.annotation.addItem=function(a,x) table.insert(a.annotations,x) end; q:getComments("p")
+local plain=0; q.ui.highlight={showHighlightNoteOrDialog=function() plain=plain+1 end}; q:addThreadOnTap()
+q.ui.highlight:showHighlightNoteOrDialog(1); check("own note: normal window", plain==1)
+q.ui.highlight:showHighlightNoteOrDialog(2); viewer=last(); check("imported comment: thread", plain==1 and viewer.kind=="viewer" and viewer.text:find("hi",1,true))
+button(viewer,"Reply")(); dialog=last(); dialog.typed="answer"; button(dialog,"Send")()
+check("reply from the PDF", list[2].note=="Someone: hi\nYou: answer" and #list[2].overleaf_messages==2 and #q:pendingNotes()==1)
+q.ui.highlight:showHighlightNoteOrDialog(2); button(last(),"Resolve")(); last().ok_callback(); check("resolve from the PDF", #list==1)
+list[2]={text="w",note="Old: x",overleaf_imported=true}; q.ui.highlight:showHighlightNoteOrDialog(2); check("imported by an older version: normal window", plain==2)
+q.ui.highlight={}; q:addThreadOnTap(); check("missing function tolerated", next(q.ui.highlight)==nil)
 -- Nothing connected
 p=fresh(); store.account=nil; local paired; p.pair=function() paired=true end; p:showProjects(); last().ok_callback(); check("offers to connect", paired)
 -- Falling back to the PDF's own text says why

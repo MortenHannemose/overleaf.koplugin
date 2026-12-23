@@ -46,6 +46,19 @@ local function authorName(message)
     return _("Someone")
 end
 
+--- Puts a thread's messages on the highlight that shows it: as its note, and
+-- one by one for showImported().
+local function setMessages(item, messages)
+    local lines, kept = {}, {}
+    for _i, message in ipairs(messages) do
+        local author = authorName(message)
+        table.insert(lines, author .. ": " .. message.content)
+        table.insert(kept, { user = { first_name = author }, content = message.content, timestamp = message.timestamp })
+    end
+    item.note = table.concat(lines, "\n")
+    item.overleaf_messages = kept
+end
+
 --- Shows Overleaf comments as highlights on a PDF, replacing the ones shown
 -- before (they may have been resolved since). Comments on text that is not
 -- in this PDF, or was deleted from the source, are left out.
@@ -74,10 +87,6 @@ function Overleaf:placeComments(document, notes, list)
                 rects, text = Comments.findOnPage(comment.quoted, words[page], comment.rects)
             end
             if rects then
-                local messages = {}
-                for _j, message in ipairs(comment.thread.messages) do
-                    table.insert(messages, authorName(message) .. ": " .. message.content)
-                end
                 local first, last = rects[1], rects[#rects]
                 local item = {
                     page = page,
@@ -85,13 +94,14 @@ function Overleaf:placeComments(document, notes, list)
                     pos1 = { page = page, x = last.x + last.w - 1, y = last.y + last.h / 2, zoom = 1, rotation = 0 },
                     pboxes = rects,
                     text = text,
-                    note = table.concat(messages, "\n"),
                     drawer = G_reader_settings:readSetting("highlight_drawing_style") or "lighten",
                     datetime = os.date("%Y-%m-%d %H:%M:%S"),
                     overleaf_imported = true,
                     overleaf_sent = os.time(), -- never send it back
                     overleaf_thread = comment.thread_id,
+                    overleaf_doc = comment.doc_id,
                 }
+                setMessages(item, comment.thread.messages)
                 notes.add(item)
                 table.insert(added, item)
             else
@@ -233,6 +243,42 @@ function Overleaf:changeImported(project_id, thread_id, change)
     end
 end
 
+--- Shows the thread when an imported comment is tapped on the PDF, instead of
+-- KOReader's note window, to reply or resolve from there. KOReader has no
+-- hook for this, so its function is wrapped; without that function (it was
+-- renamed before), tapping shows the normal note window.
+function Overleaf:addThreadOnTap()
+    local highlight = self.ui.highlight
+    for _i, name in ipairs({ "showHighlightNoteOrDialog", "onShowHighlightNoteOrDialog" }) do
+        local original = highlight[name]
+        if type(original) == "function" then
+            highlight[name] = function(this, index, ...)
+                local item = self.ui.annotation and self.ui.annotation.annotations[index]
+                local project_id = item and item.overleaf_imported and self:currentProject()
+                -- Comments imported by older versions lack the messages.
+                if not project_id or not item.overleaf_messages then
+                    return original(this, index, ...)
+                end
+                self:showImported(project_id, item)
+                return true
+            end
+            return
+        end
+    end
+    logger.info("Overleaf: cannot show threads on tap in this version of KOReader")
+end
+
+function Overleaf:showImported(project_id, item)
+    local messages = {}
+    for i, message in ipairs(item.overleaf_messages) do messages[i] = message end
+    self:showThread(project_id, {
+        quoted = item.text,
+        thread = { messages = messages },
+        thread_id = item.overleaf_thread,
+        doc_id = item.overleaf_doc,
+    }, self:read("account") ~= nil)
+end
+
 --- @param list_menu optional: the list the comment was opened from
 -- @param on_resolved optional function(comment)
 function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resolved)
@@ -277,7 +323,7 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
                             table.insert(thread.messages,
                                 { user = { first_name = _("You") }, content = text, timestamp = os.time() * 1000 })
                             self:changeImported(project_id, comment.thread_id, function(item)
-                                item.note = (item.note or "") .. "\n" .. _("You") .. ": " .. text
+                                setMessages(item, thread.messages)
                             end)
                             self:showThread(project_id, comment, can_write, list_menu, on_resolved)
                         end)
