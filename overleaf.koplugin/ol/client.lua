@@ -132,8 +132,10 @@ local function sendRequest(session, request, body)
         ok, code, headers = send()
     end
     -- Reuse only after a complete answer: socket.http leaves the rest of
-    -- some answers (408, 1xx, no headers) unread.
+    -- some answers (408, 1xx, no headers) unread, and an answer that does not
+    -- say how long it is ends only when the server closes the connection.
     if not ok or not headers or type(code) ~= "number" or code < 200
+        or not (headers["content-length"] or headers["transfer-encoding"] or code == 204 or code == 304)
         or (headers.connection or ""):lower():find("close") then
         session:closeConnection()
     end

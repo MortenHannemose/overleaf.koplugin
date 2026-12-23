@@ -340,6 +340,10 @@ local _r, _c, closing = run({ { "HTTP/1.1 200 OK\r\nConnection: close\r\nContent
 eq("connection close honoured", closing.connection, nil)
 _r, _c, closing = run({ { "HTTP/1.1 408 Request Timeout\r\n\r\n" } }, 1)
 eq("incomplete answer not reused", closing.connection, nil)
+_r, _c, closing = run({ { "HTTP/1.1 200 OK\r\n\r\nok" } }, 1)
+eq("answer without a length not reused", _r .. " " .. tostring(closing.connection), "200:ok nil")
+_r, _c = run({ { "HTTP/1.1 204 No Content\r\n\r\n", OK } }, 2)
+eq("reused after an answer without a body", _r .. " " .. _c, "204: 200:ok 1")
 
 scripts = { { "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789" } }
 local counted = 0
