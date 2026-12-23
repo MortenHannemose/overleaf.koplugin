@@ -4,6 +4,7 @@ downloading PDFs.
 ]]
 
 local ButtonDialog = require("ui/widget/buttondialog")
+local ConfirmBox = require("ui/widget/confirmbox")
 local InfoMessage = require("ui/widget/infomessage")
 local NetworkMgr = require("ui/network/manager")
 local Trapper = require("ui/trapper")
@@ -31,7 +32,11 @@ local Overleaf = {}
 
 function Overleaf:showProjects()
     if not self:read("account") and not next(self:read("links") or {}) then
-        notify(_("Nothing connected yet.\n\nUse Overleaf → Connect to add a sharing link or your account."))
+        UIManager:show(ConfirmBox:new{
+            text = _("Nothing connected yet.\n\nConnect now, with a sharing link or your account?"),
+            ok_text = _("Connect"),
+            ok_callback = function() self:pair() end,
+        })
         return
     end
     if not (self:read("account") and NetworkMgr:isOnline()) then

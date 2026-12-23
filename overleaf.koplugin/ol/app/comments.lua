@@ -2,11 +2,13 @@
 Part of the plugin (see main.lua): showing comments that are on Overleaf.
 ]]
 
+local ConfirmBox = require("ui/widget/confirmbox")
 local Event = require("ui/event")
 local InputDialog = require("ui/widget/inputdialog")
 local TextViewer = require("ui/widget/textviewer")
 local Trapper = require("ui/trapper")
 local UIManager = require("ui/uimanager")
+local lfs = require("libs/libkoreader-lfs")
 local logger = require("logger")
 local ffiutil = require("ffi/util")
 local T = ffiutil.template
@@ -176,17 +178,29 @@ function Overleaf:showComments(project_id)
 
         local items = {}
         local menu
+        local function title() return T(_("Open comments (%1)"), #items) end
+        local function removeFromList(comment)
+            for i = #items, 1, -1 do
+                if items[i].comment == comment then table.remove(items, i) end
+            end
+            if #items == 0 then
+                UIManager:close(menu)
+            else
+                menu:switchItemTable(title(), items, -1) -- -1: stay on this page
+            end
+        end
         for _i, comment in ipairs(list) do
             local first = comment.thread.messages[1]
             table.insert(items, {
+                comment = comment,
                 text = first.content:gsub("%s+", " "),
                 mandatory = comment.page and T(_("p. %1"), comment.page) or authorName(first),
                 callback = function()
-                    self:showThread(project_id, comment, key == "account", menu)
+                    self:showThread(project_id, comment, key == "account", menu, removeFromList)
                 end,
             })
         end
-        menu = showMenu(T(_("Open comments (%1)"), #items), items)
+        menu = showMenu(title(), items)
     end)
 end
 
@@ -203,7 +217,25 @@ function Overleaf:showCommentInPdf(comment)
     UIManager:setDirty(self.ui.dialog, "ui")
 end
 
-function Overleaf:showThread(project_id, comment, can_write, list_menu)
+--- Changes the highlight that shows a comment on the project's PDF, if any.
+-- @param change function(item, notes) changing the highlight; `notes` is what
+--   notesOf() returned
+function Overleaf:changeImported(project_id, thread_id, change)
+    local record = (self:read("projects") or {})[project_id]
+    if not record or not record.file or lfs.attributes(record.file, "mode") ~= "file" then return end
+    local notes = self:notesOf(record.file)
+    for _i, item in ipairs(notes.annotations) do
+        if item.overleaf_imported and item.overleaf_thread == thread_id then
+            change(item, notes)
+            notes.save()
+            return
+        end
+    end
+end
+
+--- @param list_menu optional: the list the comment was opened from
+-- @param on_resolved optional function(comment)
+function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resolved)
     local thread = comment.thread
     local lines = { "“" .. comment.quoted .. "”", "" }
     for _i, message in ipairs(thread.messages) do
@@ -213,15 +245,63 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu)
     end
 
     local viewer
-    local function act(label, action)
+    local function act(label, action, on_success)
         self:runOnline(function(progress)
             progress(label)
             if self:try(self:accountSession(), "account", _("That did not work: %1"), action) then
                 Trapper:clear()
                 UIManager:close(viewer)
-                notify(_("Done."), 2)
+                on_success()
             end
         end)
+    end
+    local function reply()
+        local dialog
+        dialog = InputDialog:new{
+            title = _("Reply"),
+            allow_newline = true,
+            buttons = { {
+                { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
+                {
+                    text = _("Send"),
+                    callback = function()
+                        local text = dialog:getInputText()
+                        if text == "" then return end
+                        -- The dialog stays until the reply is sent, so the
+                        -- text is not lost when that fails.
+                        dialog:onCloseKeyboard()
+                        act(_("Sending reply…"), function(session)
+                            return session:postMessage(project_id, comment.thread_id, text)
+                        end, function()
+                            UIManager:close(dialog)
+                            table.insert(thread.messages,
+                                { user = { first_name = _("You") }, content = text, timestamp = os.time() * 1000 })
+                            self:changeImported(project_id, comment.thread_id, function(item)
+                                item.note = (item.note or "") .. "\n" .. _("You") .. ": " .. text
+                            end)
+                            self:showThread(project_id, comment, can_write, list_menu, on_resolved)
+                        end)
+                    end,
+                },
+            } },
+        }
+        UIManager:show(dialog)
+        dialog:onShowKeyboard()
+    end
+    local function resolve()
+        UIManager:show(ConfirmBox:new{
+            text = _("Resolve this comment on Overleaf? It then disappears from the open comments, for your collaborators too."),
+            ok_text = _("Resolve"),
+            ok_callback = function()
+                act(_("Resolving…"), function(session)
+                    return session:resolveThread(project_id, comment.doc_id, comment.thread_id)
+                end, function()
+                    self:changeImported(project_id, comment.thread_id, function(item, notes) notes.remove(item) end)
+                    if on_resolved then on_resolved(comment) end
+                    notify(_("Resolved."), 2)
+                end)
+            end,
+        })
     end
 
     local row = {}
@@ -236,40 +316,8 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu)
         })
     end
     if can_write then
-        table.insert(row, {
-            text = _("Reply"),
-            callback = function()
-                local dialog
-                dialog = InputDialog:new{
-                    title = _("Reply"),
-                    allow_newline = true,
-                    buttons = { {
-                        { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
-                        {
-                            text = _("Send"),
-                            callback = function()
-                                local text = dialog:getInputText()
-                                UIManager:close(dialog)
-                                if text == "" then return end
-                                act(_("Sending reply…"), function(session)
-                                    return session:postMessage(project_id, comment.thread_id, text)
-                                end)
-                            end,
-                        },
-                    } },
-                }
-                UIManager:show(dialog)
-                dialog:onShowKeyboard()
-            end,
-        })
-        table.insert(row, {
-            text = _("Resolve"),
-            callback = function()
-                act(_("Resolving…"), function(session)
-                    return session:resolveThread(project_id, comment.doc_id, comment.thread_id)
-                end)
-            end,
-        })
+        table.insert(row, { text = _("Reply"), callback = reply })
+        table.insert(row, { text = _("Resolve"), callback = resolve })
     end
     table.insert(row, { text = _("Close"), callback = function() UIManager:close(viewer) end })
 

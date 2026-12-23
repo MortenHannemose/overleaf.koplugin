@@ -13,7 +13,7 @@ local function widget(kind) return { new=function(_, o) o.kind=kind; return o en
 local gettext = setmetatable({ngettext=function(a,b,n) return n==1 and a or b end},{__call=function(_,s) return s end})
 local ui = { show=function(_,w) shown[#shown+1]=w end, nextTick=function(_,f) f() end,
   scheduleIn=function(_,_t,f) if later then later[#later+1]=f else f() end end,
-  close=function(_,w) if w.onCloseWidget then w:onCloseWidget() end if w.dismiss_callback then w.dismiss_callback() end end, setDirty=function() end, forceRePaint=function() end }
+  close=function(_,w) w.is_closed=true; if w.onCloseWidget then w:onCloseWidget() end if w.dismiss_callback then w.dismiss_callback() end end, setDirty=function() end, forceRePaint=function() end }
 local store
 local registered = {}
 local mods = {
@@ -33,7 +33,8 @@ local mods = {
    template=function(s,...) local a={...}; return (s:gsub("%%(%d)",function(i) return tostring(a[tonumber(i)]) end)) end },
  ["ui/widget/menu"]={ new=function(_,o) o.kind="menu"; o.text=o.title
    o.switchItemTable=function(m,title,items) m.text=title; m.item_table=items end; return o end },
- ["ui/widget/inputdialog"]={ new=function(_,o) o.kind="input"; o.onShowKeyboard=function() end; return o end }, datastorage={ getSettingsDir=function() return "." end },
+ ["ui/widget/textviewer"]=widget("viewer"),
+ ["ui/widget/inputdialog"]={ new=function(_,o) o.kind="input"; o.onShowKeyboard=function() end; o.onCloseKeyboard=function() end; o.getInputText=function() return o.typed end; return o end }, datastorage={ getSettingsDir=function() return "." end },
  ["ol/pairing"]={ share=function(_,_t,_text,_f,remark) shown[#shown+1]={kind="share",text=remark} return true end },
  ["apps/filemanager/filemanagerutil"]={ abbreviate=function(x) return x end },
  ["libs/libkoreader-lfs"]={ attributes=function() return "file" end },
@@ -46,6 +47,8 @@ local mods = {
      if reply=="expired" then self.expired=true end
      return nil,"failed" end
    function s:listProjects() if reply=="ok" then return {{id="p",name="n",updated="new"}} end; return nil,"err" end
+   function s:postMessage() if reply=="ok" then return {} end return nil,"no answer" end
+   s.resolveThread=s.postMessage
    function s:compile() if reply=="ok" then return {build="b2",pdf_url="u",size=1} end return nil,"no pdf" end
    function s:download() return true end
    function s:openSharedProject() return nil,"bad link" end
@@ -142,6 +145,23 @@ p=fresh{reply="ok"}; p.ui.document.getTextBoxes=function() return {} end
 p.ui.annotation.addItem=function(a,x) table.insert(a.annotations,x) end; p:getComments("p")
 check("comment imported", #p.ui.annotation.annotations==2 and p.ui.annotation.annotations[2].note=="Someone: hi" and #p:pendingNotes()==1)
 p=fresh{reply="ok"}; p:showComments("p"); check("comments listed", last().kind=="menu" and #last().item_table==1)
+-- Reply and resolve
+local function button(w,text) for _,row in ipairs(w.buttons_table or w.buttons) do for _,b in ipairs(row) do if b.text==text then return b.callback end end end end
+local function thread()
+  local q=fresh{reply="ok"}; local list=q.ui.annotation.annotations
+  list[2]={text="word",note="Someone: hi",page=1,overleaf_imported=true,overleaf_sent=1,overleaf_thread="t1"}
+  q.ui.bookmark={removeItem=function(_,x) for i,y in ipairs(list) do if x==y then table.remove(list,i) end end end}
+  q:showComments("p"); local m=last(); m.item_table[1].callback(); return q,list,m,last() end
+local q,list,m,viewer=thread(); button(viewer,"Reply")(); local dialog=last(); dialog.typed="my text"
+reply="offline"; button(dialog,"Send")(); check("failed reply keeps the text", not dialog.is_closed and not viewer.is_closed and last().text=="That did not work: no answer")
+reply="ok"; button(dialog,"Send")(); check("sent reply shown", dialog.is_closed and viewer.is_closed and last().kind=="viewer" and last().text:find("You.*my text"))
+check("reply added on the PDF, not pending", list[2].note=="Someone: hi\nYou: my text" and #q:pendingNotes()==1)
+q,list,m,viewer=thread(); button(viewer,"Resolve")(); local ask=last()
+check("resolve asks first", ask.kind=="confirm" and #list==2)
+reply="offline"; ask.ok_callback(); check("failed resolve changes nothing", #list==2 and #m.item_table==1 and not m.is_closed)
+reply="ok"; ask.ok_callback(); check("resolved: gone from PDF and list", #list==1 and list[1].note=="n" and m.is_closed and last().text=="Resolved.")
+-- Nothing connected
+p=fresh(); store.account=nil; local paired; p.pair=function() paired=true end; p:showProjects(); last().ok_callback(); check("offers to connect", paired)
 -- Falling back to the PDF's own text says why
 p=fresh(); pcall(p.suggestEdit, p, {}, "word")
 check("suggest edit says login ended", last().kind=="input" and last().description:find("login has ended",1,true))

@@ -161,7 +161,8 @@ why.
 
 **Comments → List comments** lists the project's open comments in page order. Opening one
 shows the thread; **Show on p. N** turns to that page and marks the commented
-words; you can also reply or resolve. Overleaf shows comments only to
+words; you can also reply or resolve. If a reply cannot be sent, its text stays
+in the dialog so you can try again. Overleaf shows comments only to
 collaborators, so this and **Comments → Import Overleaf comments to PDF** need your account.
 
 **Comments → Import Overleaf comments to PDF** downloads collaborators' open comments and shows them on the PDF itself,
