@@ -5,7 +5,6 @@ notes you make while reading back as comments or suggested edits.
 @module koplugin.Overleaf
 --]]--
 
-local ConfirmBox = require("ui/widget/confirmbox")
 local DataStorage = require("datastorage")
 local Dispatcher = require("dispatcher")
 local LuaSettings = require("luasettings")
@@ -326,33 +325,30 @@ function Overleaf:connectMenuItems()
                 return T(account.ended and _("Account: %1 (login ended)") or _("Account: %1"),
                     account.email or _("connected"))
             end,
-            enabled_func = function() return self:read("account") ~= nil end,
             keep_menu_open = true,
             callback = function(touchmenu_instance)
-                UIManager:show(ConfirmBox:new{
-                    text = _("Remove the Overleaf account from this device?\n\nDownloaded PDFs are kept. To also end the session on Overleaf's side, log out on overleaf.com."),
-                    ok_text = _("Remove"),
-                    ok_callback = function()
-                        self.settings:delSetting("account")
-                        self.settings:delSetting("listing")
-                        self.settings:flush()
-                        if touchmenu_instance then touchmenu_instance:updateItems() end
-                    end,
-                })
+                self:showAccount(function()
+                    if touchmenu_instance then touchmenu_instance:updateItems() end
+                end)
             end,
         },
         {
             text_func = function() return T(_("Sharing links: %1"), linkCount()) end,
             enabled_func = function() return linkCount() > 0 end,
             separator = true,
-            callback = function() self:showLinks() end,
+            keep_menu_open = true,
+            callback = function(touchmenu_instance)
+                self:showLinks(function()
+                    if touchmenu_instance then touchmenu_instance:updateItems() end
+                end)
+            end,
         },
         {
-            text = _("Add from phone or computer (QR code)"),
+            text = _("Connect from a computer or phone"),
             callback = function() self:pair() end,
         },
         {
-            text = _("Type a sharing link or cookie"),
+            text = _("Type a sharing link or login cookie"),
             callback = function() self:typeCredential() end,
         },
         {
@@ -361,9 +357,9 @@ function Overleaf:connectMenuItems()
             callback = function()
                 notify(_([[There are two ways to connect. You can use either or both.
 
-Sharing link: read-only access to one project, without an account. The project owner creates it under Share → link sharing on overleaf.com. You can add it from your phone. To get your notes to the authors, use Export notes.
+Sharing link: read-only access to one project, without an account. The project owner creates it under Share → link sharing on overleaf.com. You can add it from a computer or phone. To get your notes to the authors, use Export notes.
 
-Your account: lets you send notes as comments and suggested edits on all your projects. It needs a computer once: the page behind "Add from phone or computer" explains the steps. The reader stays logged in as long as it reaches Overleaf at least every 5 days, which it does whenever Wi-Fi is on.]]))
+Your account: lets you send notes as comments and suggested edits on all your projects. It needs a computer: the page behind "Connect from a computer or phone" explains the steps. The reader shares the login of that browser: using Overleaf in either one keeps both logged in, for 5 days each time. Logging out in the browser disconnects the reader.]]))
             end,
         },
     }

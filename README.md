@@ -28,16 +28,18 @@ There are two ways to connect. You can use either one or both.
 | | Sharing link | Your account |
 |---|---|---|
 | Gives access to | one project | all your projects |
-| Set up from | a phone | a computer, once |
+| Set up from | a computer or phone | a computer |
 | Read the PDF | yes | yes |
 | See collaborators' comments | no | yes |
 | Export notes to send yourself | yes | yes |
 | Send notes as comments and suggested edits | no | yes |
 
-Use **Overleaf → Connect → Add from phone or computer**. The reader shows a
-QR code and an address, and serves a page there while the screen is open.
+Use **Overleaf → Connect → Connect from a computer or phone**. The reader shows
+an address and a QR code for it, and serves a page there while that screen is
+open. The computer or phone has to be on the same Wi-Fi network.
 
-- **Sharing link:** scan the code with your phone and paste the link. The
+- **Sharing link:** open the address, or scan the code with your phone, and
+  paste the link. The
   project owner creates it on overleaf.com under *Share*, by turning on link
   sharing and copying the view link
   (`https://www.overleaf.com/project/<id>/share#<token>`).
@@ -46,25 +48,23 @@ QR code and an address, and serves a page there while the screen is open.
   So the reader uses a copy of your browser's login cookie, and phone
   browsers cannot show that. Open the address on a computer instead; the page
   shows the steps for the browser you use:
-  1. Log in to overleaf.com in a private window.
+  1. Log in to overleaf.com as you normally do, if you are not already.
   2. Open the developer tools (F12, or Cmd+Option+I on a Mac) and choose
      *Application* (Chrome, Edge) or *Storage* (Firefox, Safari). Under
      *Cookies → https://www.overleaf.com*, copy the value of
      `overleaf_session2`.
   3. Paste it on the page and send it.
-  4. Close the private window without logging out.
 
   *Copy as cURL* on a request to overleaf.com in the *Network* tab works too.
 
-  The private window gives the reader its own login, which logging out in
-  your normal browser does not end.
+  The reader then shares that browser's login, so using Overleaf in either
+  one keeps both logged in. Logging out in the browser disconnects the reader.
 
 You can also type a link or cookie on the reader with **Type a sharing link
-or cookie**.
+or login cookie**.
 
 Overleaf ends a login after 5 days without use. The plugin uses it whenever
-the reader's Wi-Fi is on, so it lasts as long as the reader goes online at
-least every 5 days. When it does end, the plugin does not interrupt your
+the reader's Wi-Fi is on, and using Overleaf in the browser counts too. When it does end, the plugin does not interrupt your
 reading: it says so, and offers to connect again, the next time you use it for
 something that needs the login. Until then it stops offering to send notes and
 sending them automatically, and **Connect** shows "login ended". Your notes
@@ -78,9 +78,8 @@ The login gives full access to your Overleaf account, so keep in mind:
 - The page's address ends in a random 4-character code, which keeps others
   on the network out. After 5 wrong addresses the page closes, and opening it
   again gives a new code.
-- **Connect → Account** removes it from the device. Logging out of the
-  private window's session would also end it, but closing the window does
-  not.
+- **Connect → Account** removes it from the device. Logging out in the browser
+  it came from ends it.
 
 ## Reading
 

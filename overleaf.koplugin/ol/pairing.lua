@@ -66,31 +66,44 @@ h3 { margin-top: 28px; } li { margin-bottom: 8px; } code { word-break: break-all
 </body></html>]], { body = body })
 end
 
-local CONNECT = [[
-<h2>Overleaf for KOReader</h2>
-{{msg}}
-<form method="post" action="/{{key}}/add">
-<p>Paste a sharing link or your Overleaf login (see below):</p>
-<textarea name="v" rows="5" autofocus></textarea>
-<button type="submit">Send to e-reader</button>
-</form>
+local ACCOUNT = [[
+<h3>Your Overleaf account (needs a computer)</h3>
+<p>Gives the reader all your projects, and lets you send comments and suggested edits.
+For this, the reader needs a copy of the cookie that keeps your browser logged in to Overleaf.</p>
+]]
 
-<h3>A project's sharing link (works on a phone)</h3>
+local ON_PHONE = [[
+<p><b>Phone browsers cannot show this cookie. Open this page on a computer instead:</b><br>
+<code>{{url}}</code></p>
+<details><summary>Show the steps anyway</summary>
+{{cookie}}</details>
+]]
+
+local COOKIE = [[
+<p class="msg"><b>Do this at home, not on public Wi-Fi.</b> The cookie gives full access to your
+Overleaf account, and others on the same network could read it while it is sent to the reader.</p>
+{{steps}}
+<form method="post" action="/{{key}}/add">
+<p><label for="cookie"><b>Overleaf login cookie:</b></label></p>
+<textarea id="cookie" name="v" rows="4"></textarea>
+<button type="submit">Send cookie to e-reader</button>
+</form>
+<p class="small">The reader then shares the login of this browser. Using Overleaf in either one
+keeps both logged in; without any use, Overleaf ends the login after 5 days. <b>If you log out
+of Overleaf in this browser, the reader is disconnected too.</b> You can remove the cookie from
+the reader under Overleaf &rarr; Connect.</p>
+]]
+
+local LINK = [[
+<h3>One project, by its sharing link</h3>
 <p>Gives read-only access to one project; you can read it and export your notes.
 The project owner opens the project on overleaf.com, chooses <i>Share</i>,
 turns on link sharing and copies the <i>view</i> link.</p>
-
-<h3>Your Overleaf account (needs a computer, once)</h3>
-<p>To send comments and suggested edits, the reader needs a copy of your Overleaf
-login cookie. Phones cannot show it, so open this page on a computer:
-<code>{{url}}</code></p>
-{{steps}}
-<p class="small">The private window gives the reader its own login, so it stays connected when
-you log out in your normal browser.</p>
-<p class="small">The reader stays logged in as long as it reaches Overleaf at least
-every 5 days; it does so whenever its Wi-Fi is on. The login gives full access to your
-Overleaf account and is sent to the reader unencrypted, so only do this on a network
-you trust. You can remove it from the reader under Overleaf &rarr; Connect.</p>
+<form method="post" action="/{{key}}/add">
+<p><label for="link"><b>Sharing link:</b></label></p>
+<textarea id="link" name="v" rows="2"></textarea>
+<button type="submit">Send link to e-reader</button>
+</form>
 ]]
 
 local DONE = [[
@@ -121,8 +134,9 @@ document.getElementById("copy").onclick = function () {
 local PairingScreen = InputContainer:extend{
     modal = true,
     url = nil,
-    intro = nil,
-    outro = nil,
+    address_text = nil, -- shown above the address
+    qr_text = nil, -- shown above the QR code
+    address_first = false, -- with a small QR code below it, instead of a large one on top
     dismiss_callback = nil,
 }
 
@@ -138,24 +152,27 @@ function PairingScreen:init()
             }
         }
     end
-    local size = math.floor(math.min(Screen:getWidth(), Screen:getHeight()) * 0.55)
-    local text_width = math.floor(math.min(Screen:getWidth(), Screen:getHeight()) * 0.85)
+    local size = math.floor(math.min(Screen:getWidth(), Screen:getHeight()) * (self.address_first and 0.3 or 0.4))
+    local text_width = math.floor(Screen:getWidth() * 0.85)
     local face = Font:getFace("infofont")
+    local function text(content, bold)
+        return TextBoxWidget:new{ text = content, face = face, bold = bold, width = text_width, alignment = "center" }
+    end
+    local function gap(lines)
+        return VerticalSpan:new{ width = lines * Size.span.vertical_large }
+    end
+    local address = { text(self.address_text), gap(1), text(self.url, true) }
+    local code = { text(self.qr_text), gap(2), QRWidget:new{ text = self.url, width = size, height = size } }
+    local group = VerticalGroup:new{ align = "center" }
+    for _i, part in ipairs(self.address_first and { address, code } or { code, address }) do
+        for _j, widget in ipairs(part) do table.insert(group, widget) end
+        table.insert(group, gap(4))
+    end
+    table.insert(group, text(_("Keep this screen open until you are done. Tap to close it.")))
     self.frame = FrameContainer:new{
         background = Blitbuffer.COLOR_WHITE,
         padding = Size.padding.fullscreen,
-        VerticalGroup:new{
-            align = "center",
-            TextBoxWidget:new{ text = self.intro, face = face, width = text_width, alignment = "center" },
-            VerticalSpan:new{ width = Size.span.vertical_large },
-            QRWidget:new{ text = self.url, width = size, height = size },
-            VerticalSpan:new{ width = Size.span.vertical_large },
-            TextBoxWidget:new{
-                text = self.url, face = face, bold = true, width = text_width, alignment = "center",
-            },
-            VerticalSpan:new{ width = Size.span.vertical_large },
-            TextBoxWidget:new{ text = self.outro, face = face, width = text_width, alignment = "center" },
-        },
+        group,
     }
     self[1] = CenterContainer:new{ dimen = Screen:getSize(), self.frame }
 end
@@ -222,10 +239,10 @@ end
 --   status, content [, content_type, finished];
 --   `path` is the part after the key ("/" for the page itself).
 --   When `finished` is true, the screen closes after the answer is sent.
--- @param intro, outro texts above and below the QR code
+-- @param texts { address = , qr = , address_first = }, see PairingScreen
 -- @param on_close function() called once after the screen closed
 -- @return true, or nil + error message
-local function serve(handler, intro, outro, on_close)
+local function serve(handler, texts, on_close)
     local address = localAddress()
     if not address then
         return nil, _("Not connected to a local network.")
@@ -289,8 +306,9 @@ local function serve(handler, intro, outro, on_close)
 
     screen = PairingScreen:new{
         url = url,
-        intro = intro,
-        outro = outro,
+        address_text = texts.address,
+        qr_text = texts.qr,
+        address_first = texts.address_first,
         dismiss_callback = function()
             UIManager:removeZMQ(queue)
             server:stop()
@@ -314,8 +332,16 @@ function Pairing:start(on_submit, on_done)
     local outcome
     return serve(function(method, path, body, url, key, user_agent)
         local function connectPage(msg)
-            return "200 OK", htmlPage(fill(CONNECT, { key = key, url = util.htmlEscape(url),
-                msg = msg, steps = Browser.loginSteps(user_agent) }))
+            local values = { key = key, url = util.htmlEscape(url), steps = Browser.loginSteps(user_agent) }
+            local _browser, _mac, mobile = Browser.detect(user_agent)
+            values.cookie = fill(COOKIE, values)
+            local account = ACCOUNT .. (mobile and fill(ON_PHONE, values) or values.cookie)
+            local link = fill(LINK, values)
+            -- What works on this device comes first.
+            return "200 OK", htmlPage("<h2>Connect your e-reader to Overleaf</h2>\n" .. (msg or "")
+                .. "<p>There are two ways: with your account, or with a project's sharing link. "
+                .. "You can use either or both.</p>\n"
+                .. (mobile and link .. account or account .. link))
         end
         if method == "GET" and path == "/" then
             return connectPage()
@@ -337,8 +363,11 @@ function Pairing:start(on_submit, on_done)
         outcome = { ok = true, message = message }
         return "200 OK", htmlPage(fill(DONE, { msg = note })), nil, true
     end,
-    _("Phone: scan this code to add a project by its sharing link."),
-    _("To connect your Overleaf account, open this address on a computer on the same Wi-Fi network and follow the steps there.\n\nTap to close."),
+    {
+        address = _("To connect your Overleaf account, type this address into the browser of a computer on the same Wi-Fi network, and follow the steps there:"),
+        qr = _("Do you only have a sharing link? Then you can also scan this code with your phone:"),
+        address_first = true,
+    },
     function()
         if on_done then
             on_done(outcome ~= nil, outcome and outcome.message)
@@ -367,8 +396,11 @@ function Pairing:share(title, text, filename, remark)
         end
         return "404 Not Found", "Not found", "text/plain"
     end,
-    _("Scan this code with a phone, or open the address on a computer on the same Wi-Fi network, to copy, download or email your notes."),
-    (remark and remark .. "\n\n" or "") .. _("Tap to close."))
+    {
+        qr = (remark and remark .. "\n\n" or "")
+            .. _("To copy, download or email your notes, scan this code with a phone on the same Wi-Fi network:"),
+        address = _("Or type this address into the browser of a computer on that network:"),
+    })
 end
 
 return Pairing

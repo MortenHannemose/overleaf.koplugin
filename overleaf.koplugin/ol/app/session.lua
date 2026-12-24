@@ -8,6 +8,7 @@ local ConfirmBox = require("ui/widget/confirmbox")
 local InfoMessage = require("ui/widget/infomessage")
 local InputDialog = require("ui/widget/inputdialog")
 local NetworkMgr = require("ui/network/manager")
+local Notification = require("ui/widget/notification")
 local Trapper = require("ui/trapper")
 local UIManager = require("ui/uimanager")
 local logger = require("logger")
@@ -319,7 +320,7 @@ end
 function Overleaf:addCredential(text)
     local credential = olutil.parseCredential(text)
     if not credential then
-        return false, _("This is neither an Overleaf sharing link nor a session cookie.")
+        return false, _("This is neither an Overleaf sharing link nor an Overleaf login cookie.")
     end
 
     if credential.kind == "cookie" then
@@ -353,12 +354,24 @@ function Overleaf:addCredential(text)
     return true, T(_("Added project \"%1\"."), name)
 end
 
+--- After connecting: opens the project list, unless this was only a new
+-- login for the same reader, which should not take the user away.
+local function connected(self, message, had_account)
+    if had_account then
+        notify(message, 3)
+    else
+        Notification:notify(message) -- stays on top of the list
+        UIManager:nextTick(function() self:showProjects() end)
+    end
+end
+
 function Overleaf:pair()
     NetworkMgr:runWhenOnline(function()
+        local had_account = self:read("account") ~= nil
         local ok, err = require("ol/pairing"):start(
             function(text) return self:addCredential(text) end,
             function(success, message)
-                if success then notify(message) end
+                if success then connected(self, message, had_account) end
             end)
         if not ok then notify(err) end
     end)
@@ -367,7 +380,7 @@ end
 function Overleaf:typeCredential()
     local dialog
     dialog = InputDialog:new{
-        title = _("Sharing link or session cookie"),
+        title = _("Sharing link or login cookie"),
         input_hint = "https://www.overleaf.com/project/…/share#…",
         buttons = { {
             { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
@@ -376,12 +389,18 @@ function Overleaf:typeCredential()
                 is_enter_default = true,
                 callback = function()
                     local text = dialog:getInputText()
-                    UIManager:close(dialog)
+                    local had_account = self:read("account") ~= nil
+                    dialog:onCloseKeyboard()
                     self:runOnline(function(progress)
                         progress(_("Checking with Overleaf…"))
-                        local _ok, message = self:addCredential(text)
+                        local ok, message = self:addCredential(text)
                         Trapper:clear()
-                        notify(message)
+                        if ok then
+                            UIManager:close(dialog)
+                            connected(self, message, had_account)
+                        else
+                            notify(message) -- the text stays, to correct it
+                        end
                     end)
                 end,
             },
@@ -391,20 +410,68 @@ function Overleaf:typeCredential()
     dialog:onShowKeyboard()
 end
 
-function Overleaf:showLinks()
+--- What to do with the connected account.
+-- @param on_changed function() called after it was removed
+function Overleaf:showAccount(on_changed)
+    local account = self:read("account")
+    if not account then return self:pair() end
+    local dialog
+    local function remove()
+        UIManager:close(dialog)
+        UIManager:show(ConfirmBox:new{
+            text = _("Remove the Overleaf account from this device?\n\nDownloaded PDFs are kept. This does not log you out in your browser."),
+            ok_text = _("Remove"),
+            ok_callback = function()
+                self.settings:delSetting("account")
+                self.settings:delSetting("listing")
+                self.settings:flush()
+                if on_changed then on_changed() end
+            end,
+        })
+    end
+    dialog = ButtonDialog:new{
+        title = account.ended and T(_("The login of %1 has ended."), account.email or _("your account"))
+            or T(_("Connected as %1."), account.email or _("your account")),
+        buttons = {
+            { {
+                text = account.ended and _("Connect again") or _("Connect another account"),
+                callback = function()
+                    UIManager:close(dialog)
+                    self:pair()
+                end,
+            } },
+            { { text = _("Remove from this device"), callback = remove } },
+            { { text = _("Cancel"), callback = function() UIManager:close(dialog) end } },
+        },
+    }
+    UIManager:show(dialog)
+end
+
+function Overleaf:showLinks(on_changed)
     local links = self:read("links") or {}
+    local ids = {}
+    for id in pairs(links) do table.insert(ids, id) end
+    table.sort(ids, function(a, b) return (links[a].name or a) < (links[b].name or b) end)
     local buttons = {}
     local dialog
-    for id, link in pairs(links) do
+    for _i, id in ipairs(ids) do
         table.insert(buttons, { {
-            text = T(_("Remove \"%1\""), link.name),
+            text = T(_("Remove \"%1\""), links[id].name),
             callback = function()
-                links[id] = nil
-                self:save("links", links)
                 UIManager:close(dialog)
+                UIManager:show(ConfirmBox:new{
+                    text = T(_("Remove \"%1\" from this device?\n\nA downloaded PDF is kept. To update it you need the sharing link again."), links[id].name),
+                    ok_text = _("Remove"),
+                    ok_callback = function()
+                        links[id] = nil
+                        self:save("links", links)
+                        if on_changed then on_changed() end
+                    end,
+                })
             end,
         } })
     end
+    table.insert(buttons, { { text = _("Cancel"), callback = function() UIManager:close(dialog) end } })
     dialog = ButtonDialog:new{ title = _("Projects added by sharing link"), buttons = buttons }
     UIManager:show(dialog)
 end

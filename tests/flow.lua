@@ -176,6 +176,14 @@ check("reply from the PDF", list[2].note=="Someone: hi\nYou: answer" and #list[2
 q.ui.highlight:showHighlightNoteOrDialog(2); button(last(),"Resolve")(); last().ok_callback(); check("resolve from the PDF", #list==1)
 list[2]={text="w",note="Old: x",overleaf_imported=true}; q.ui.highlight:showHighlightNoteOrDialog(2); check("imported by an older version: normal window", plain==2)
 q.ui.highlight={}; q:addThreadOnTap(); check("missing function tolerated", next(q.ui.highlight)==nil)
+-- Account and links
+q=fresh(); store.account.ended=true; local again; q.pair=function() again=true end; q:connectMenuItems()[1].callback()
+check("ended login: connect first", last().kind=="buttons" and last().buttons[1][1].text=="Connect again"); last().buttons[1][1].callback(); check("connects", again and store.account~=nil)
+q:connectMenuItems()[1].callback(); button(last(),"Remove from this device")(); check("removal asks", store.account~=nil and last().kind=="confirm"); last().ok_callback(); check("removed", store.account==nil)
+q=fresh(); store.links={a={name="Zoo"},b={name="Ant"}}; q:showLinks(); check("links sorted", last().buttons[1][1].text=='Remove "Ant"'); last().buttons[1][1].callback(); check("link removal asks", store.links.b~=nil and last().kind=="confirm")
+q=fresh{reply="offline"}; q:typeCredential(); dialog=last(); dialog.typed="x"; button(dialog,"Add")(); check("rejected text stays", not dialog.is_closed and last().text:find("did not accept",1,true))
+q=fresh{reply="ok"}; store.account=nil; local opened; q.showProjects=function() opened=true end; q:typeCredential(); dialog=last(); dialog.typed="x"; button(dialog,"Add")(); check("connected: projects", dialog.is_closed and opened)
+q=fresh{reply="ok"}; opened=nil; q.showProjects=function() opened=true end; q:typeCredential(); last().typed="x"; button(last(),"Add")(); check("new login: stays here", not opened)
 -- A long-press on a single word
 local function press(name,setting,doc,text) local q=fresh(); store.menu_on_word=setting; if doc then q.ui.document.file=doc end
   local did; local h={is_word_selection=true,selected_text={text=text or "word"},onShowHighlightMenu=function() did="menu" end}

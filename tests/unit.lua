@@ -33,25 +33,27 @@ eq("garbage", util.parseCredential("hello world"), nil)
 -- Instructions for the browser at hand
 local Browser = require("ol/browser")
 local WIN, MAC = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+eq("fn key on a Mac", Browser.loginSteps("(Macintosh) Firefox/140.0"):find("<b>fn</b>", 1, true) ~= nil, true)
+eq("no fn key elsewhere", Browser.loginSteps("(X11; Linux) Firefox/140.0"):find("<b>fn</b>", 1, true), nil)
 local KIT = "AppleWebKit/537.36 (KHTML, like Gecko) "
 for _, case in ipairs({
-    { "Firefox", "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0", "Shift+F9", "Storage", "Ctrl+Shift+P" },
-    { "Firefox", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:140.0) Gecko/20100101 Firefox/140.0", "Shift+F9", "Storage", "Cmd+Shift+P" },
-    { "Chrome", WIN .. KIT .. "Chrome/140.0.0.0 Safari/537.36", "F12", "Application", "Ctrl+Shift+N" },
-    { "Chrome", MAC .. KIT .. "Chrome/140.0.0.0 Safari/537.36", "Cmd+Option+I", "Application", "Cmd+Shift+N" },
-    { "Edge", WIN .. KIT .. "Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0", "F12", "Application", "Ctrl+Shift+N" },
-    { "Opera", WIN .. KIT .. "Chrome/140.0.0.0 Safari/537.36 OPR/120.0.0.0", "F12", "Application", "Ctrl+Shift+N" },
-    { "Safari", MAC .. "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", "Cmd+Option+I", "Storage", "Cmd+Shift+N" },
+    { "Firefox", "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0", "Shift+F9", "Storage" },
+    { "Firefox", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:140.0) Gecko/20100101 Firefox/140.0", "Shift+F9", "Storage" },
+    { "Chrome", WIN .. KIT .. "Chrome/140.0.0.0 Safari/537.36", "F12", "Application" },
+    { "Chrome", MAC .. KIT .. "Chrome/140.0.0.0 Safari/537.36", "Cmd+Option+I", "Application" },
+    { "Edge", WIN .. KIT .. "Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0", "F12", "Application" },
+    { "Opera", WIN .. KIT .. "Chrome/140.0.0.0 Safari/537.36 OPR/120.0.0.0", "F12", "Application" },
+    { "Safari", MAC .. "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", "Cmd+Option+I", "Storage" },
 }) do
     local own = Browser.loginSteps(case[2]):match("^(.-)<details>")
-    for i = 1, 5 do
+    for i = 1, #case do
         if i ~= 2 then eq(case[1] .. " steps have " .. case[i], own:find(case[i], 1, true) ~= nil, true) end
     end
     eq(case[1] .. " steps filled", own:find("{{", 1, true), nil)
 end
 for _, phone in ipairs({ "Mozilla/5.0 (Linux; Android 15) " .. KIT .. "Chrome/140.0.0.0 Mobile Safari/537.36",
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1" }) do
-    eq("phone told to use a computer", Browser.loginSteps(phone):find("on a computer", 1, true) ~= nil, true)
+    eq("phone recognised", select(3, Browser.detect(phone)), true)
 end
 for _, unknown in ipairs({ "", "curl/8" }) do
     eq("all browsers when unknown", Browser.loginSteps(unknown):find("(Firefox, Safari)", 1, true) ~= nil, true)
