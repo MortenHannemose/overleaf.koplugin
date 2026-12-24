@@ -198,6 +198,16 @@ p:checkForUpdate(); check("asks before installing", last().kind=="confirm" and i
 offered={version="0.1",tag="v0.1",notes=""}; p=fresh(); p:checkForUpdate(); check("newest already", last().text:find("newest version",1,true))
 -- Nothing connected
 p=fresh(); store.account=nil; local paired; p.pair=function() paired=true end; p:showProjects(); last().ok_callback(); check("offers to connect", paired)
+-- SyncTeX: compiles again only when asked to, and once
+p=fresh{reply="ok"}; store.projects.p.build="b1"
+local compiles, asked=0,0
+local sync={ pdfToSource=function(_,_p,_pg,_h,_v,c) asked=asked+1; if c.build=="b1" then return nil,"gone",404 end return {file="a.tex",line=7} end,
+  compile=function() compiles=compiles+1; return {build="b2"} end }
+local hintFor=p:hintFinder(sync,"p",store.projects.p); local spot={page=1,pos0={x=1,y=1}}
+local h1,h2=hintFor(spot),hintFor(spot)
+check("discarded compile: no new one yet", h1.later and h2.later and compiles==0 and asked==1)
+check("compiles when needed", h1.later().line==7 and h2.later().line==7 and compiles==1 and store.projects.p.sync.build=="b2")
+check("then uses it", hintFor(spot).line==7 and compiles==1)
 -- Falling back to the PDF's own text says why
 p=fresh(); pcall(p.suggestEdit, p, {}, "word")
 check("suggest edit says login ended", last().kind=="input" and last().description:find("login has ended",1,true))

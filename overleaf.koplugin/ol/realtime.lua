@@ -168,7 +168,8 @@ function Realtime:call(name, args)
     return answer
 end
 
---- Fetches the current text of a document and starts following it.
+--- Fetches the current text of a document. (There is no need to tell Overleaf
+-- when done with it: its server ignores "leaveDoc".)
 -- @return { text = string (lines joined by "\n"), version = number, ranges = table }
 function Realtime:joinDoc(doc_id)
     local answer, err = self:call("joinDoc", { doc_id, { encodeRanges = true } })
@@ -185,10 +186,6 @@ function Realtime:joinDoc(doc_id)
         version = version,
         ranges = type(ranges) == "table" and ranges or {},
     }
-end
-
-function Realtime:leaveDoc(doc_id)
-    return self:call("leaveDoc", { doc_id })
 end
 
 --- Applies a change to a document.

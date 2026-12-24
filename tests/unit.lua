@@ -159,6 +159,40 @@ eq("hidden note", shows("docs. Then"), "docs. \\todo{ask Bob}Then")
 eq("own command, looked up", shows("Our New Method"), "\\ours"); eq("own command, in a sentence", shows("Then Our New Method wins"), "Then \\ours wins")
 eq("command that uses itself", Anchor.find("\\def\\a{\\a b}\nword \\a here", "word b here", 2) ~= nil, true)
 
+-- Footnotes: a mark in the sentence, the text elsewhere
+local noted = "It is easy to train\\footnote{With a rate of 0.1, it \\emph{starts} at once.} and fast.\nMore text."
+local function noteAt(selection)
+    local at = Anchor.find(noted, selection, 1)
+    return at and noted:sub(at.first, at.last)
+end
+eq("across a footnote", noteAt("easy to train5 and fast"), "easy to train\\footnote{With a rate of 0.1, it \\emph{starts} at once.} and fast")
+eq("before a footnote", noteAt("easy to train"), "easy to train"); eq("in a footnote", noteAt("it starts at once"), "it \\emph{starts} at once")
+eq("start of a footnote", noteAt("5With a rate of 0.1"), "With a rate of 0.1")
+
+-- Letters written as commands, and source or PDF text that the other side lacks
+local function foundIn(text, selection)
+    text = "Some words come before it.\n\n" .. text .. "\n\nOther words come after it."
+    local at = Anchor.find(text, selection, 3)
+    return at and text:sub(at.first, at.last)
+end
+eq("accent", foundIn("by Schr\\\"odinger we know", "Schrödinger"), "Schr\\\"odinger")
+eq("accent apart in the PDF", foundIn("by Schr\\\"odinger we know", "Schr¨odinger we"), "Schr\\\"odinger we")
+eq("accent in braces", foundIn("by Fran\\c{c}ois and Poincar{\\'e} here", "François and Poincaré"), "Fran\\c{c}ois and Poincar{\\'e}")
+eq("Danish letters", foundIn("in \\AA rhus eat sm\\o rrebr\\o d daily", "Århus eat smørrebrød"), "\\AA rhus eat sm\\o rrebr\\o d")
+eq("letter in braces", foundIn("in K{\\o}benhavn now", "København"), "K{\\o}benhavn")
+eq("a line break is no accent", foundIn("it ends\\\\other line", "ends other line"), "ends\\\\other line")
+eq("hyphenation hint", foundIn("our hyper\\-parameter is cheap", "hyperparameter"), "hyper\\-parameter")
+eq("hidden remark", foundIn("results are strong \\note{Bob: are they really that strong?} and stable", "results are strong and stable"),
+    "results are strong \\note{Bob: are they really that strong?} and stable")
+eq("shown argument", foundIn("results are \\note{really very strong} and stable", "are really very strong and"), "are \\note{really very strong} and")
+eq("iffalse", foundIn("paper \\iffalse old remark \\fi reads well now", "paper reads well now"), "paper \\iffalse old remark \\fi reads well now")
+eq("comment environment", foundIn("paper\n\\begin{comment}\nold remark\n\\end{comment}\nreads well now", "paper reads well now"),
+    "paper\n\\begin{comment}\nold remark\n\\end{comment}\nreads well now")
+eq("figure in the source", foundIn("the page ends\n\\begin{figure}\\caption{All the many parts of our method}\\end{figure}\nand goes on here", "the page ends and goes on here"),
+    "the page ends\n\\begin{figure}\\caption{All the many parts of our method}\\end{figure}\nand goes on here")
+eq("figure in the PDF", foundIn("the page ends right here and continues on the next one",
+    "ends right here Figure 3. Overview of our big method with all its parts. and continues on the next"), "ends right here and continues on the next")
+
 local around = Anchor.context({ { word = "a", x0 = 0, y0 = 0, x1 = 8, y1 = 8 }, { word = "b", x0 = 10, y0 = 0, x1 = 18, y1 = 8 },
     { word = "c", x0 = 20, y0 = 0, x1 = 28, y1 = 8 } }, { { x = 9, y = 0, w = 10, h = 8 } })
 eq("context before", around.before, "a"); eq("context after", around.after, "c")
@@ -310,12 +344,11 @@ local function fakeFeedback(text, opts)
         canEdit = function() return opts.edit ~= false end,
         hasTrackChanges = function() return opts.track ~= false end,
         joinDoc = function() return { text = text, version = 1 } end,
-        leaveDoc = function() return true end,
         applyUpdate = function(_c, _id, _v, ops) if ops[1].t == nil then log.ops = ops end return true end,
     }
     local fake_session = { postMessage = function(_s, _p, _t, content) log.posted = content; return true end }
     return setmetatable({ channel = fake_channel, session = fake_session, project_id = "p",
-        docs = { { path = "main.tex", id = "d1" } } }, Feedback), log
+        docs = { { path = "main.tex", id = "d1" } }, texts = {} }, Feedback), log
 end
 local function applied(text, ops)
     for _, op in ipairs(ops or {}) do
@@ -351,6 +384,36 @@ eq("ambiguous on one line becomes comment", fb:replace("same words.", "other wor
 fb, log = fakeFeedback("one same words. two same words.")
 result = fb:replace("same words.", "other words.", { file = "main.tex", line = 1 }, nil, nil, { before = "words. two", after = "" })
 eq("context decides which", applied("one same words. two same words.", log.ops), "one same words. two other words.")
+
+-- Several files: reading each one once, and asking for the SyncTeX line only when needed
+local function fakeProject(files)
+    local feedback, log = fakeFeedback("")
+    log.reads, log.compiles = 0, 0
+    feedback.docs = {}
+    for i, text in ipairs(files) do feedback.docs[i] = { path = "f" .. i .. ".tex", id = i } end
+    feedback.channel.joinDoc = function(_c, id) log.reads = log.reads + 1; return { text = files[id], version = 1 } end
+    local slow = { later = function() log.compiles = log.compiles + 1; return { file = "f2.tex", line = 2 } end }
+    return feedback, log, slow
+end
+local files = { "First chapter about birds.", "Second one.\nHere $a_i = 3$ is shown.\nThe quick brown fox jumps.", "Third chapter about fish.", "Old copy: third chapter about fish." }
+local slow
+fb, log = fakeProject(files)
+for _ = 1, 3 do result = fb:comment("zz qq", "n", { file = "f2.tex", line = 2 }) end
+eq("not found goes to the line", result.placement .. result.file, "linef2.tex"); eq("other files read once", log.reads, 6)
+fb, log, slow = fakeProject(files)
+result = fb:comment("quick brown fox", "n", slow)
+eq("found by text alone", result.placement .. result.file, "exactf2.tex"); eq("without compiling", log.compiles, 0)
+files[2] = "Second one.\nHere it changed.\nNew line. The quick brown fox jumps."
+eq("place comes from the current text", select(3, fb:locate("quick brown fox", slow)).first, files[2]:find("quick", 1, true))
+fb, log, slow = fakeProject(files)
+fb:comment("chapter about fish", "n", slow); eq("in two files: asks SyncTeX", log.compiles, 1)
+fb, log, slow = fakeProject(files)
+result = fb:comment("zz qq", "n", slow); eq("nowhere: asks SyncTeX", log.compiles .. result.placement .. result.file, "1linef2.tex")
+fb, log = fakeProject(files)
+fb.channel.joinDoc = function() return nil, "no network" end
+eq("network error reported", select(2, fb:comment("quick", "n", { later = function() end })), "no network")
+fb, log = fakeProject({ "same words. same words." })
+eq("SyncTeX without an answer does not make it sure", fb:replace("same words.", "other words.", { later = function() end }).kind, "comment")
 
 -- Kept connection: reuse, and sending again only when nothing was answered
 local scripts, made = {}, 0
@@ -440,6 +503,8 @@ eq("own site", cookies:isOwnSite("https://www.overleaf.com/project"), true)
 eq("lookalike site", cookies:isOwnSite("https://www.overleaf.com.example/x"), false)
 
 -- Updates
+local meta = assert(io.open(arg[1] .. "/overleaf.koplugin/_meta.lua")):read("*a")
+eq("version in _meta.lua", meta:match('version = "([^"]+)"'), require("ol/version"))
 package.loaded["libs/libkoreader-lfs"] = package.loaded["libs/libkoreader-lfs"] or require("libs/libkoreader-lfs")
 local Updater = require("ol/updater")
 eq("newer", Updater.isNewer("v1.10.0", "1.9.3"), true); eq("same", Updater.isNewer("1.0", "1.0.0"), false); eq("older", Updater.isNewer("1.2", "1.10"), false)

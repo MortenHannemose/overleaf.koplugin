@@ -126,6 +126,28 @@ end
 
 -- Pass 2: align the words ----------------------------------------------------
 
+-- Letters with accents, and the like, as plain ones: the source may say \"o or
+-- \o, and the PDF may have the accent as a character of its own.
+local PLAIN = {}
+for plain, letters in ([[A ÀÁÂÃÄÅĀĂĄ a àáâãäåāăą AE Æ ae æ C ÇĆĈĊČ c çćĉċč D ĎĐ d ďđ E ÈÉÊËĒĔĖĘĚ e èéêëēĕėęě
+    G ĜĞĠĢ g ĝğġģ H ĤĦ h ĥħ I ÌÍÎÏĨĪĬĮİ i ìíîïĩīĭįı J Ĵ j ĵȷ K Ķ k ķ L ĹĻĽĿŁ l ĺļľŀł N ÑŃŅŇ n ñńņň
+    O ÒÓÔÕÖØŌŎŐ o òóôõöøōŏő OE Œ oe œ R ŔŖŘ r ŕŗř S ŚŜŞŠȘ s śŝşšș ss ß T ŢŤŦȚ t ţťŧț
+    U ÙÚÛÜŨŪŬŮŰŲ u ùúûüũūŭůűų W Ŵ w ŵ Y ÝŶŸ y ýÿŷ Z ŹŻŽ z źżž]]):gmatch("(%a+) (%S+)") do
+    for letter in letters:gmatch("[\194-\244][\128-\191]+") do PLAIN[letter] = plain end
+end
+for accent in ("¨ ´ ¸ ˆ ˇ ˘ ˙ ˚ ˛ ˜ ˝"):gmatch("%S+") do PLAIN[accent] = "" end
+for i = 128, 191 do PLAIN["\204" .. string.char(i)] = "" end -- combining accents
+for i = 128, 175 do PLAIN["\205" .. string.char(i)] = "" end
+
+local function plainLetters(text)
+    if not text:find("[\128-\255]") then return text end
+    return (text:gsub("[\194-\244][\128-\191]+", PLAIN))
+end
+
+-- Commands that are a letter.
+local LETTERS = { o = "o", O = "O", l = "l", L = "L", i = "i", j = "j", ss = "ss", ae = "ae", AE = "AE",
+    oe = "oe", OE = "OE", aa = "a", AA = "A" }
+
 --- Whether the character at byte i follows an odd run of backslashes: a
 -- command name or escaped character, not a word after a line break (\\).
 local function isEscaped(text, i)
@@ -146,10 +168,19 @@ end
 local FIRST_HIDDEN = { href = true, hyperref = true, hyperlink = true, hypertarget = true, textcolor = true }
 
 --- Whether a command with arguments shows something else than those: citations,
--- references, glossary entries (\gls, \acp), and notes that may be hidden.
+-- references and glossary entries (\gls, \acp).
 local function isReference(name)
     return name:find("ref$") or name:lower():find("cite", 1, true)
-        or name:find("^[Gg][Ll][Ss]") or name:find("^[Aa]c[slf]?p?$") or name == "todo"
+        or name:find("^[Gg][Ll][Ss]") or name:find("^[Aa]c[slf]?p?$")
+end
+
+-- Commands whose argument is shown elsewhere on the page, with a mark here.
+local NOTES = { footnote = true, footnotetext = true, thanks = true, marginpar = true }
+
+-- Environments shown somewhere else than between the text around them.
+local FLOATS = {}
+for name in ("figure table algorithm wrapfigure wraptable"):gmatch("%S+") do
+    FLOATS[name], FLOATS[name .. "*"] = true, true
 end
 
 local MATH_ENVIRONMENTS = {}
@@ -161,11 +192,15 @@ end
 -- the byte range of each. Words are lowercase. What cannot be known from the
 -- source has no text but a `wild` kind: "ref" for a citation or reference,
 -- "math" for a formula, "macro" for a command without arguments.
--- `glued` is set when no space separates a word from the one before.
+-- `glued` is set when no space separates a word from the one before. Nothing
+-- can match across a token with `barrier`, which starts a footnote's text.
+-- `skips` lists tokens: all from there up to this one may not be shown here
+-- (\note{...} of the authors, or a figure).
 -- @param macros used inside: the source's own commands, see below
 local sourceTokens
 function sourceTokens(source, macros)
     local list = {}
+    local notes = {} -- the tokens of footnotes, which go after the rest
     if not macros then
         -- \newcommand{\name}{text} and the like, without parameters.
         macros = {}
@@ -177,6 +212,79 @@ function sourceTokens(source, macros)
     local function add(token)
         list[#list + 1] = token
         i = token.last + 1
+    end
+    local groups = {} -- open groups that may not be shown: { from (index in list), stop (byte) }
+    local function closeGroups()
+        while groups[1] and i > groups[#groups].stop do
+            local from = groups[#groups].from
+            groups[#groups] = nil
+            local token = list[#list]
+            if #list > from then -- a single word is no trouble
+                token.skips = token.skips or {}
+                table.insert(token.skips, list[from])
+                list[from].skipped_from = true
+            end
+        end
+    end
+    --- A letter written as a command: \"o, \'{\i}, \c{c}, \o, {\ss}
+    -- @return the plain letter, where the source goes on, and its last byte
+    local letterCommand
+    function letterCommand(at)
+        if source:byte(at) == 123 then -- {
+            if source:byte(at + 1) ~= 92 then return nil end
+            local letter, after = letterCommand(at + 1)
+            if letter and source:byte(after) == 125 then return letter, after + 1, after end
+            return nil
+        end
+        local name = source:match("^%a+", at + 1)
+        local letter, after
+        if not name then
+            if not source:find("^[\"'`^~=.]", at + 1) then return nil end
+            letter, after = source:match("^%s?{\\?(%a)}()", at + 2)
+            if not letter then letter, after = source:match("^\\?([ij])%f[%A]()", at + 2) end
+            if not letter then letter, after = source:match("^(%a)()", at + 2) end
+        elseif #name == 1 and name:find("[Hcvudbkrt]") then
+            letter, after = source:match("^%s?{(%a%a?)}()", at + 2)
+            if not letter then letter, after = source:match("^ (%a)()", at + 2) end
+        end
+        if letter then return letter, after, after - 1 end
+        if not name or not LETTERS[name] or macros[name] then return nil end
+        after = at + 1 + #name
+        if source:find("^{}", after) then return LETTERS[name], after + 2, after + 1 end
+        return LETTERS[name], source:match("^[ \t]*\n?[ \t]*()", after), after - 1
+    end
+    --- Adds the word that starts here, if one does.
+    local function addWord()
+        local plain, following = source:match("^(%a+)()", i)
+        if plain then
+            local c = source:byte(following) or 32
+            if c < 128 and c ~= 92 and c ~= 123 then -- as nearly always
+                add{ text = plain:lower(), first = i, last = following - 1, glued = glued }
+                glued = true
+                return true
+            end
+        end
+        local text, at, last = "", i, nil
+        while true do
+            local letters = source:match("^[%a\128-\255]+", at)
+            local c = source:byte(at)
+            if letters then
+                text, last = text .. letters, at + #letters - 1
+                at = last + 1
+            elseif c ~= 92 and c ~= 123 then
+                break
+            elseif last and source:byte(at + 1) == 45 and c == 92 then
+                at = at + 2 -- \-, where the word may be split
+            else
+                local letter, after, letter_last = letterCommand(at)
+                if not letter then break end
+                text, at, last = text .. letter, after, letter_last
+            end
+        end
+        if not last then return false end
+        add{ text = plainLetters(text):lower(), first = i, last = last, glued = glued }
+        i, glued = at, true
+        return true
     end
     --- A command without arguments: what it shows, if it is defined here.
     local function addMacro(name, first, last)
@@ -191,6 +299,22 @@ function sourceTokens(source, macros)
         if #shown == 0 then list[#list + 1] = { wild = "macro", first = first, last = last } end
         i, glued = last + 1, false
     end
+    --- A footnote: a mark in the text, and the note's own text apart from it.
+    -- @param at where its arguments start
+    local function addNote(first, at)
+        local open, stop = source:match("^%s*%b[]()", at) or at, nil
+        open, stop = source:find("^%b{}", open)
+        if not open then i = at return end
+        notes[#notes + 1] = { barrier = true }
+        for _, token in ipairs(sourceTokens(source:sub(open + 1, stop - 1), macros)) do
+            if not token.barrier then
+                token.first, token.last = token.first + open, token.last + open
+            end
+            notes[#notes + 1] = token
+        end
+        add{ wild = "ref", first = first, last = stop }
+        glued = false
+    end
     local function skipArguments(at)
         while true do
             local _, stop = source:find("^%s*%b[]", at)
@@ -200,8 +324,11 @@ function sourceTokens(source, macros)
         end
     end
     while i <= n do
+        if groups[1] then closeGroups() end
         local c = source:byte(i)
-        if c == 37 then -- % comment
+        if (c == 92 or c == 123) and addWord() then -- luacheck: ignore 542
+            -- \"Uber, {\O}rsted
+        elseif c == 37 then -- % comment
             i = (source:find("\n", i, true) or n) + 1
         elseif c == 36 then -- $ formula
             local mark = source:byte(i + 1) == 36 and "$$" or "$"
@@ -226,9 +353,21 @@ function sourceTokens(source, macros)
                     local _, stop = source:find("^%b[]", after)
                     if not stop then _, stop = source:find("^%b{}", after) end
                     i = (stop or after - 1) + 1
+                elseif name == "iffalse" then
+                    i = source:match("\\fi%f[%A]()", after) or after
+                    i = math.min(i, source:match("\\else%f[%A]()", after) or i)
+                elseif name == "begin" and source:find("^{comment}", after) then
+                    i = source:match("\\end{comment}()", after) or after
+                elseif name == "begin" and FLOATS[source:match("^{([^}]*)}", after) or ""] then
+                    local environment = source:match("^{([^}]*)}", after)
+                    local stop = source:find("\\end{" .. environment .. "}", after, true)
+                    if stop then groups[#groups + 1] = { from = #list + 1, stop = stop - 1 } end
+                    i = skipArguments(after)
                 elseif HIDDEN[name] then
                     -- \newcommand\name{...}: the name comes first.
                     i = skipArguments(source:match("^\\%a+()", after) or after)
+                elseif NOTES[name] then
+                    addNote(i, after)
                 elseif isReference(name) then
                     local stop = skipArguments(after)
                     if stop > after then
@@ -245,7 +384,9 @@ function sourceTokens(source, macros)
                 elseif source:find("^{}", after) then
                     addMacro(name, i, after + 1) -- \name{}
                 elseif source:find("^%s*[{%[]", after) then
-                    i = after -- \emph{...}: its argument is shown
+                    -- \emph{...}: its argument is shown, but a \note{...} may not be.
+                    groups[#groups + 1] = { from = #list + 1, stop = skipArguments(after) - 1 }
+                    i = after
                 else
                     addMacro(name, i, after - 1)
                 end
@@ -254,19 +395,17 @@ function sourceTokens(source, macros)
                 local _, stop = source:find(close, i + 2, true)
                 add{ wild = "math", first = i, last = stop or i + 1 }
                 glued = false
-            elseif source:find("^\\[\"'`^~=.]{?%a}?", i) then
-                -- An accent: \"i is one letter in the PDF; treat as part of the word.
-                i = i + 2
-                glued = true
             else
                 i = i + 2
                 glued = false
             end
         else
-            local word = source:match("^[%w\128-\255]+", i)
-            if word then
-                add{ text = word:lower(), first = i, last = i + #word - 1, glued = glued }
+            if c >= 48 and c <= 57 then
+                local number = source:match("^%d+", i)
+                add{ text = number, first = i, last = i + #number - 1, glued = glued }
                 glued = true
+            elseif c >= 128 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) then
+                addWord()
             else
                 -- Braces do not separate: {\em over}fitting.
                 if c ~= 123 and c ~= 125 then glued = false end
@@ -274,6 +413,9 @@ function sourceTokens(source, macros)
             end
         end
     end
+    i = n + 1
+    closeGroups()
+    for _, token in ipairs(notes) do list[#list + 1] = token end
     return list
 end
 
@@ -283,6 +425,9 @@ local tokensOf = rememberLast(function(source) return sourceTokens(source) end)
 local function addWords(list, text)
     -- Quotes, dashes, minus and the like are not words.
     text = text:gsub("\226\128[\128-\191]", " "):gsub("\226\136\146", " ")
+    text = plainLetters(text)
+    -- Digits are apart from letters, as a footnote's mark sticks to the word.
+    text = text:gsub("(%d)([%a\128-\255])", "%1 %2"):gsub("([%a\128-\255])(%d)", "%1 %2")
     for word in text:gmatch("[%w\128-\255]+") do
         list[#list + 1] = word:lower()
     end
@@ -291,6 +436,9 @@ end
 -- Scores of the alignment.
 local GAP = -1.2       -- a word that only one side has
 local MISMATCH = -2    -- two different words
+local SKIP_GROUP = -1  -- words of the source that may not be shown, see `skips`
+local INSERT = -5      -- any number of words in the middle of the selection: a figure
+local INSERT_FROM = math.floor(INSERT / -GAP) - 1
 local SKIP_WILD = { ref = -0.5, math = -0.5, macro = 0 } -- something unknown that shows nothing
 
 local function matchScore(word)
@@ -303,6 +451,16 @@ local function wildScore(kind, word, is_first)
     if word:find("^%d+%a?$") then return is_first and 0.7 or 0.1 end
     if kind == "math" then return #word <= 3 and (is_first and 0.4 or 0) or -0.4 end
     return is_first and 0.2 or -0.2 -- "Section", or a name in a citation
+end
+
+--- The best place to go on from after words left out in the middle, see INSERT.
+-- @return how many words back, or nil when none is better than `least`
+local function insertedFrom(scores, first, from, to, least)
+    local best
+    for k = from, to do
+        if first[k] > 0 and scores[k] > least then least, best = scores[k], k end
+    end
+    return best
 end
 
 --- Aligns words from the PDF with the source: all selected words, anywhere in
@@ -325,17 +483,31 @@ local function align(tokens, wanted, a, b)
     -- token matched with the selected part (0: none yet).
     local function newRow() return { s = {}, first = {}, last = {} } end
     local before, previous, row = newRow(), newRow(), newRow()
-    for i = 0, m do
-        previous.s[i], previous.first[i], previous.last[i] = math.max(0, i - a + 1) * GAP, 0, 0
-        before.s[i], before.first[i], before.last[i] = -math.huge, 0, 0
+    -- (The rows are arguments, not upvalues, to keep the loop below fast.)
+    local function restart(last_row, row_before)
+        for i = 0, m do
+            last_row.s[i], last_row.first[i], last_row.last[i] = math.max(0, i - a + 1) * GAP, 0, 0
+            row_before.s[i], row_before.first[i], row_before.last[i] = -math.huge, 0, 0
+        end
     end
+    restart(previous, before)
+    local saved = {} -- rows from before the tokens that others skip back to
     local found = {}
     for j, token in ipairs(tokens) do
+        if token.barrier then
+            restart(previous, before)
+            goto continue
+        end
         local text, wild = token.text, token.wild
         local s, first, last = row.s, row.first, row.last
         local ps, pfirst, plast = previous.s, previous.first, previous.last
         s[0], first[0], last[0] = 0, 0, 0
         local joined = token.glued and tokens[j - 1].text and tokens[j - 1].text .. text
+        if token.skipped_from then
+            local copy = newRow()
+            for i = 0, m do copy.s[i], copy.first[i], copy.last[i] = ps[i], pfirst[i], plast[i] end
+            saved[token] = copy
+        end
         local run, run_first, run_last = -math.huge, 0, 0 -- inside a wild token
         for i = 1, m do
             -- Leave out this token, or this word.
@@ -359,6 +531,10 @@ local function align(tokens, wanted, a, b)
                 local from, from_row, back
                 if text == wanted[i] then
                     from, from_row, back = ps[i - 1] + scores[i], previous, 1
+                    if selected and i + INSERT_FROM >= a then
+                        local k = insertedFrom(ps, pfirst, a, i + INSERT_FROM, ps[i - 1] - INSERT)
+                        if k then from, back = ps[k] + INSERT + scores[i], i - k end
+                    end
                 else
                     from, from_row, back = ps[i - 1] + MISMATCH, previous, 1
                     if text == pairs_of[i] and ps[i - 2] + scores[i] > from then
@@ -386,7 +562,18 @@ local function align(tokens, wanted, a, b)
         if first[stop] > 0 and s[stop] > 0 then
             found[#found + 1] = { first = first[stop], last = last[stop], score = s[stop] }
         end
+        if token.skips then
+            for _, start in ipairs(token.skips) do
+                local copy = saved[start]
+                for i = 1, m do
+                    if copy.s[i] + SKIP_GROUP > s[i] then
+                        s[i], first[i], last[i] = copy.s[i] + SKIP_GROUP, copy.first[i], copy.last[i]
+                    end
+                end
+            end
+        end
         before, previous, row = previous, row, before
+        ::continue::
     end
     table.sort(found, function(x, y)
         if x.score ~= y.score then return x.score > y.score end

@@ -37,7 +37,6 @@ for _, doc in ipairs(rt:docs()) do
     local joined = check("joinDoc " .. doc.path, rt:joinDoc(doc.id))
     print("     version " .. joined.version .. ", " .. #joined.text .. " bytes")
     print(joined.text)
-    check("leaveDoc", rt:leaveDoc(doc.id))
 end
 rt:close()
 

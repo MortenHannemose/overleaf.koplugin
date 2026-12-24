@@ -232,7 +232,7 @@ KOReader's directory:
 ./luajit /path/to/repo/tests/live_write.lua /path/to/repo cookie.txt <project-id>
 ```
 
-To release a version, set it in `overleaf.koplugin/ol/version.lua`, commit and push,
+To release a version, set it in `overleaf.koplugin/ol/version.lua` and `_meta.lua`, commit and push,
 then run `gh release create v<version> --notes "<what is new>"`. Readers show the
 notes before updating.
 

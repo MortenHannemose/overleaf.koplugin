@@ -69,7 +69,6 @@ function Comments.load(session, project_id, compiled, recompile, progress)
             channel:close()
             return nil, err
         end
-        channel:leaveDoc(doc.id)
         for _, comment in ipairs(joined.ranges.comments or {}) do
             local op = comment.op or {}
             local thread = op.t and threads[op.t]

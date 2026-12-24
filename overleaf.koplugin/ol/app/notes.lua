@@ -168,36 +168,40 @@ end
 --- Returns function(item) giving the SyncTeX location { file, line } of a
 -- highlight, or nil.
 -- SyncTeX lookups need the compile the PDF came from. When Overleaf has
--- discarded it, this compiles once more and keeps using that compile until
--- the next download; without one, the text search alone has to find each
--- passage.
+-- discarded it, the answer is { later = function }, which compiles once more
+-- (slow for a large project) and gives the location: only for a passage that
+-- its text alone does not place (see Feedback:locate()).
 function Overleaf:hintFinder(session, project_id, record)
     local compiled = record.sync or (record.build and { build = record.build, clsi_server = record.clsi_server })
-    local recompiled = false
+    local discarded, recompiled = false, false
     return function(item)
         if item.overleaf_build and item.overleaf_build ~= record.build then
             return nil -- made on an older version of the PDF
         end
         local page, h, v = highlightPoint(item)
         if not page or not compiled then return nil end
-        local hint, _err, code = session:pdfToSource(project_id, page, h, v, compiled)
-        -- An HTTP error, rather than no place found, means Overleaf has
-        -- discarded the compile.
-        if not hint and code and not recompiled then
-            recompiled = true
-            compiled = session:compile(project_id, record.main_file)
-            if compiled then
-                hint = session:pdfToSource(project_id, page, h, v, compiled)
+        if not discarded then
+            local hint, _err, code = session:pdfToSource(project_id, page, h, v, compiled)
+            -- An HTTP error, rather than no place found, means Overleaf has
+            -- discarded the compile.
+            if hint or not code or recompiled then return hint end
+            discarded = true
+        end
+        return { later = function()
+            if not recompiled then
+                recompiled = true
+                compiled = session:compile(project_id, record.main_file)
+                discarded = false
                 -- Keep using it until the next download, so later notes do
-                -- not each wait for a compile (slow for a large project).
+                -- not each wait for a compile.
                 local projects = self:read("projects") or {}
-                if projects[project_id] then
+                if compiled and projects[project_id] then
                     projects[project_id].sync = { build = compiled.build, clsi_server = compiled.clsi_server }
                     self:save("projects", projects)
                 end
             end
-        end
-        return hint
+            return compiled and session:pdfToSource(project_id, page, h, v, compiled) or nil
+        end }
     end
 end
 

@@ -29,6 +29,7 @@ function Feedback:open(session, project_id, read_only)
     o.project_id = project_id
     o.channel = channel
     o.docs = channel:docs()
+    o.texts = {} -- by document id: its text when last read, see findIn()
     return o
 end
 
@@ -44,37 +45,76 @@ function Feedback:docByPath(path)
     end
 end
 
+--- Reads the current text of a document.
+function Feedback:join(doc)
+    local joined, err = self.channel:joinDoc(doc.id)
+    if joined then self.texts[doc.id] = joined.text end
+    return joined, err
+end
+
+--- Finds the selection in one document. The text read before tells whether it
+-- is there at all, so that a passage that is nowhere does not cost reading
+-- every file again; the place comes from the current text.
+-- @return joined document, match -- or nil (+ message on a network error)
+function Feedback:findIn(doc, selection, line, context)
+    local known = self.texts[doc.id]
+    if known and not Anchor.find(known, selection, line, context) then return nil end
+    local joined, err = self:join(doc)
+    if not joined then return nil, err end
+    local match = Anchor.find(joined.text, selection, line, context)
+    if match then return joined, match end
+end
+
+--- Finds the only place in the project where the selection can be.
+-- @return doc, joined document, match -- or nil (+ message on a network error)
+function Feedback:locateUnique(selection, context)
+    local doc, joined, match
+    for _, other in ipairs(self.docs) do
+        if other.path:match("%.tex$") then
+            local found, result = self:findIn(other, selection, nil, context)
+            if not found and result then return nil, result end
+            if found then
+                if doc or not result.unique then return nil end
+                doc, joined, match = other, found, result
+            end
+        end
+    end
+    return doc, joined, match
+end
+
 --- Works out which file holds the selection and where.
 -- Tries the hinted file first, then every LaTeX file in the project.
--- Leaves the matching document joined.
+-- @param hint optional { file = , line = } from SyncTeX, or { later = function }
+--   when getting that is slow: it is called only if the text alone does not
+--   say where the passage is
 -- @param context optional words around the selection, see Anchor.find()
 -- @return doc, joined document, match -- or nil + message
 function Feedback:locate(selection, hint, context)
-    local order = {}
-    local hinted = hint and self:docByPath(hint.file)
+    if hint and hint.later then
+        local doc, joined, match = self:locateUnique(selection, context)
+        if doc or joined then return doc, joined, match end
+        hint = hint.later()
+    end
+
+    local hinted, hinted_joined = hint and self:docByPath(hint.file), nil
     if hinted then
-        order[1] = hinted
+        local err
+        hinted_joined, err = self:join(hinted)
+        if not hinted_joined then return nil, err end
+        local match = Anchor.find(hinted_joined.text, selection, hint.line, context)
+        if match then
+            match.hinted = true
+            return hinted, hinted_joined, match
+        end
     end
     for _, doc in ipairs(self.docs) do
         if doc ~= hinted and doc.path:match("%.tex$") then
-            order[#order + 1] = doc
-        end
-    end
-
-    -- The hinted file stays joined until the end, for the fallback below.
-    local hinted_joined
-    for _, doc in ipairs(order) do
-        local joined, err = self.channel:joinDoc(doc.id)
-        if not joined then return nil, err end
-        local match = Anchor.find(joined.text, selection, doc == hinted and hint.line or nil, context)
-        if match then
-            if hinted_joined then self.channel:leaveDoc(hinted.id) end
-            return doc, joined, match
-        end
-        if doc == hinted then
-            hinted_joined = joined
-        else
-            self.channel:leaveDoc(doc.id)
+            local joined, match = self:findIn(doc, selection, nil, context)
+            if joined then
+                match.hinted = hint ~= nil
+                return doc, joined, match
+            end
+            if match then return nil, match end -- a network error
         end
     end
 
@@ -85,7 +125,6 @@ function Feedback:locate(selection, hint, context)
             match.line_only = true
             return hinted, hinted_joined, match
         end
-        self.channel:leaveDoc(hinted.id)
     end
     return nil, "could not find this passage in the LaTeX source"
 end
@@ -100,7 +139,6 @@ end
 function Feedback:where(selection, hint, context)
     local doc, joined, match = self:locate(selection, hint, context)
     if not doc then return nil, joined end
-    self.channel:leaveDoc(doc.id)
     return { file = doc.path, line = Anchor.lineOf(joined.text, match.first), placement = placement(match) }
 end
 
@@ -110,7 +148,6 @@ end
 function Feedback:source(selection, hint, context)
     local doc, joined, match = self:locate(selection, hint, context)
     if not doc then return nil, joined end
-    -- No leaveDoc(): the caller closes the channel, which leaves it too.
     if match.line_only then
         return nil, "could not find this passage in the LaTeX source"
     end
@@ -138,7 +175,6 @@ function Feedback:locateSource(source)
         from = first + 1
     end
     if not best then
-        self.channel:leaveDoc(doc.id)
         return nil
     end
     return doc, joined, best
@@ -147,7 +183,7 @@ end
 --- Adds a comment on the passage.
 -- @param selection text highlighted in the PDF
 -- @param note the comment
--- @param hint optional { file = , line = } from SyncTeX
+-- @param hint optional, see locate()
 -- @return { thread = id, file = path, placement = "exact"|"approximate"|"line" } or nil + message
 function Feedback:comment(selection, note, hint, context)
     local doc, joined, match = self:locate(selection, hint, context)
@@ -169,7 +205,6 @@ function Feedback:comment(selection, note, hint, context)
             t = thread_id,
         } })
     end
-    self.channel:leaveDoc(doc.id)
     if not ok then return nil, err end
     return {
         thread = thread_id,
@@ -202,7 +237,7 @@ function Feedback:replace(selection, replacement, hint, note, source, context)
             doc, joined, match = self:locate(selection, hint, context)
         end
         if not doc and joined then return nil, joined end -- a network error
-        if doc and match.exact and (match.unique or hint) and not match.ambiguous then
+        if doc and match.exact and (match.unique or match.hinted) and not match.ambiguous then
             local old = joined.text:sub(match.first, match.last)
             local offset, removed, inserted = Anchor.minimalEdit(old, replacement)
             local position = util.byteToUtf16(joined.text, match.first + offset)
@@ -217,11 +252,9 @@ function Feedback:replace(selection, replacement, hint, note, source, context)
             if #ops > 0 then
                 ok, err = self.channel:applyUpdate(doc.id, joined.version, ops, true)
             end
-            self.channel:leaveDoc(doc.id)
             if not ok then return nil, err end
             return { kind = "tracked", file = doc.path }
         end
-        if doc then self.channel:leaveDoc(doc.id) end
         reason = source and "the LaTeX source of the passage has changed since"
             or "the passage could not be matched exactly in the source"
     end

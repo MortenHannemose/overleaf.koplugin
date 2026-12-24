@@ -40,7 +40,6 @@ if not joined.text:find("\\section{Sample text}", 1, true) then
     check("seed sample text", rt:applyUpdate(doc.id, joined.version,
         { { p = util.byteToUtf16(joined.text, at), i = SAMPLE } }))
 end
-rt:leaveDoc(doc.id)
 rt:close()
 
 local fb = check("Feedback:open", Feedback:open(session, project_id))
