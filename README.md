@@ -116,6 +116,8 @@ to all books, not just Overleaf PDFs.
   the passage's LaTeX source, so markup such as `\emph{…}` and math are kept
   and can be changed too; this takes a moment to fetch. Without Wi-Fi you
   edit the text as shown in the PDF, and the dialog says why.
+  **Suggest deletion** suggests removing the passage. Tap the highlight to
+  change the suggestion until it is sent.
 - **Single words:** in Overleaf PDFs, a long-press on one word opens the
   highlight menu instead of the dictionary, so you can comment on it. The
   dictionary is in that menu. Turn this off under **Settings → Show highlight

@@ -196,21 +196,30 @@ function Feedback:comment(selection, note, hint, context)
         content = "[On: \"" .. Anchor.cleanSelection(selection) .. "\"]\n" .. note
     end
 
+    local thread_id, err = self:attach(doc, joined, match.first, match.last, content)
+    if not thread_id then return nil, err end
+    return {
+        thread = thread_id,
+        doc = doc.id,
+        file = doc.path,
+        placement = placement(match),
+    }
+end
+
+--- Starts a comment thread on a byte range of a document.
+-- @return the thread's id, or nil + message
+function Feedback:attach(doc, joined, first, last, content)
     local thread_id = util.newObjectId()
     local ok, err = self.session:postMessage(self.project_id, thread_id, content)
     if ok then
         ok, err = self.channel:applyUpdate(doc.id, joined.version, { {
-            c = joined.text:sub(match.first, match.last),
-            p = util.byteToUtf16(joined.text, match.first),
+            c = joined.text:sub(first, last),
+            p = util.byteToUtf16(joined.text, first),
             t = thread_id,
         } })
     end
     if not ok then return nil, err end
-    return {
-        thread = thread_id,
-        file = doc.path,
-        placement = placement(match),
-    }
+    return thread_id
 end
 
 --- Replaces the passage with new text as a tracked change. When the passage
@@ -219,7 +228,8 @@ end
 -- source is never changed without collaborators being able to review it.
 -- @param source optional: what source() returned when the suggestion was
 --   made; `replacement` is then LaTeX replacing `source.text`
--- @return { kind = "tracked"|"comment", file = path, ... } or nil + message
+-- @param note optional text to add when it is posted as a comment
+-- @return { kind = "tracked"|"comment", file = path, ... } or nil + message;
 function Feedback:replace(selection, replacement, hint, note, source, context)
     local reason
     if not self.channel:canEdit() then
@@ -253,13 +263,14 @@ function Feedback:replace(selection, replacement, hint, note, source, context)
                 ok, err = self.channel:applyUpdate(doc.id, joined.version, ops, true)
             end
             if not ok then return nil, err end
-            return { kind = "tracked", file = doc.path }
+            return { kind = "tracked", file = doc.path, doc = doc.id }
         end
         reason = source and "the LaTeX source of the passage has changed since"
             or "the passage could not be matched exactly in the source"
     end
 
-    local content = "Suggested replacement: " .. replacement
+    local content = replacement == "" and "Suggested edit: delete this passage."
+        or "Suggested replacement: " .. replacement
     if note and note ~= "" then
         content = content .. "\n" .. note
     end

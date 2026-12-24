@@ -2,6 +2,8 @@
 Part of the plugin (see main.lua): notes on a PDF, and sending or exporting them.
 ]]
 
+local TextViewer = require("ui/widget/textviewer")
+local logger = require("logger")
 local Blitbuffer = require("ffi/blitbuffer")
 local ConfirmBox = require("ui/widget/confirmbox")
 local DocSettings = require("docsettings")
@@ -393,55 +395,94 @@ function Overleaf:suggestEdit(highlight, selected)
     end)
 end
 
---- @param source optional { file, line, text } from Feedback:source()
+--- @param highlight KOReader's highlight module with the text selected, or nil
+--   when `item` is given
+-- @param source optional { file, line, text } from Feedback:source()
 -- @param reason optional: why there is no source, shown to the user
-function Overleaf:editSuggestion(highlight, selected, source, reason)
+-- @param item optional: the suggestion to change, not sent yet
+function Overleaf:editSuggestion(highlight, selected, source, reason, item)
     local original = source and source.text or selected
     local dialog
+    local function close()
+        UIManager:close(dialog)
+        if highlight then highlight:onClose() end
+    end
+    local function save(replacement)
+        if replacement == original then
+            notify(_("This is the same as the original text, so there is nothing to suggest yet."), 3)
+            return
+        end
+        UIManager:close(dialog)
+        local changed = { item }
+        if not item then
+            local index = highlight:saveHighlight(true)
+            highlight:onClose()
+            item = index and self.ui.annotation.annotations[index]
+            if not item then return end
+            item.overleaf_source = source
+            -- The highlight saved above now counts as a note instead.
+            changed = { item, nb_highlights_added = -1, nb_notes_added = 1 }
+        end
+        item.overleaf_replacement = replacement
+        item.note = suggestionNote(replacement)
+        self.ui:handleEvent(Event:new("AnnotationsModified", changed))
+        if self:read("account") and not self:read("auto_send") then
+            notify(_("Saved. It is sent with \"Send notes to Overleaf\"."), 3)
+        end
+    end
+    local first_row = {
+        { text = _("Suggest deletion"), callback = function() save("") end },
+    }
+    if item then
+        table.insert(first_row, 1, {
+            text = _("Remove suggestion"),
+            callback = function()
+                UIManager:close(dialog)
+                self:notesOf(self.ui.document.file).remove(item)
+                UIManager:setDirty(self.ui.dialog, "ui")
+            end,
+        })
+    end
     dialog = InputDialog:new{
         title = source and _("Replace the LaTeX source with:") or _("Replace the selected text with:"),
         description = not source and reason
             and T(_("This is the text as shown in the PDF, not its LaTeX source: %1."), reason) or nil,
-        input = original,
+        input = item and item.overleaf_replacement or original,
         allow_newline = source ~= nil,
-        buttons = { {
-            {
-                text = _("Cancel"),
-                id = "close",
-                callback = function()
-                    UIManager:close(dialog)
-                    highlight:onClose()
-                end,
-            },
+        buttons = { first_row, {
+            { text = _("Cancel"), id = "close", callback = close },
             {
                 text = _("Save suggestion"),
                 is_enter_default = true,
-                callback = function()
-                    local replacement = dialog:getInputText()
-                    UIManager:close(dialog)
-                    if replacement == original then
-                        highlight:onClose()
-                        return
-                    end
-                    local index = highlight:saveHighlight(true)
-                    highlight:onClose()
-                    local item = index and self.ui.annotation.annotations[index]
-                    if not item then return end
-                    item.overleaf_replacement = replacement
-                    item.overleaf_source = source
-                    item.note = suggestionNote(replacement)
-                    -- The highlight saved above now counts as a note instead.
-                    self.ui:handleEvent(Event:new("AnnotationsModified",
-                        { item, nb_highlights_added = -1, nb_notes_added = 1 }))
-                    if self:read("account") and not self:read("auto_send") then
-                        notify(_("Saved. It is sent with \"Send notes to Overleaf\"."), 3)
-                    end
-                end,
+                callback = function() save(dialog:getInputText()) end,
             },
         } },
     }
     UIManager:show(dialog)
     dialog:onShowKeyboard()
+end
+
+--- Shows a suggested edit that was sent, which can no longer be changed here.
+function Overleaf:showSentSuggestion(item)
+    local viewer
+    local lines = { "“" .. item.text .. "”", "", item.note or suggestionNote(item.overleaf_replacement), "",
+        T(_("Sent on %1. You can change or withdraw it on Overleaf."), os.date("%d %b %Y %H:%M", item.overleaf_sent)) }
+    viewer = TextViewer:new{
+        title = _("Suggested edit"),
+        text = table.concat(lines, "\n"),
+        buttons_table = { {
+            {
+                text = _("Remove from this PDF"),
+                callback = function()
+                    UIManager:close(viewer)
+                    self:notesOf(self.ui.document.file).remove(item)
+                    UIManager:setDirty(self.ui.dialog, "ui")
+                end,
+            },
+            { text = _("Close"), callback = function() UIManager:close(viewer) end },
+        } },
+    }
+    UIManager:show(viewer)
 end
 
 --- Changes a sent comment on Overleaf to the note's new text, keeping the
@@ -545,6 +586,7 @@ function Overleaf:sendNotes(project_id, on_done, background)
                 end
                 item.overleaf_sent = os.time()
                 item.overleaf_thread = result.thread
+                item.overleaf_doc = result.doc or item.overleaf_doc
                 if not item.overleaf_replacement then
                     item.overleaf_sent_note = note
                 end
@@ -583,7 +625,7 @@ function Overleaf:sendNotes(project_id, on_done, background)
             table.insert(lines, table.concat(failed, "\n"))
         end
         notify(table.concat(lines, "\n\n"))
-        if on_done then UIManager:nextTick(function() on_done(false) end) end
+        if on_done then UIManager:nextTick(function() on_done(all_sent) end) end
     end)
 end
 
