@@ -58,9 +58,15 @@ function Overleaf:notesOf(file, closed)
                 self.ui.annotation:addItem(item)
             end,
             remove = function(item)
-                self.removing = true -- not by the user, see onAnnotationsModified()
-                self.ui.bookmark:removeItem(item)
-                self.removing = false
+                for index, other in ipairs(self.ui.annotation.annotations) do
+                    if other == item then
+                        self.removing = true -- not by the user, see onAnnotationsModified()
+                        -- KOReader after 2026.07 does not look up the index itself.
+                        self.ui.bookmark:removeItem(item, index)
+                        self.removing = false
+                        break
+                    end
+                end
             end,
         }
     end

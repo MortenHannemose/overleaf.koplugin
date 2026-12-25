@@ -238,6 +238,11 @@ check("first PDF: how to comment", last().text:find('choose "Add note"',1,true) 
 p=fresh{reply="ok"}; p.ui.document=nil; store.projects={}; store.links={p={name="n"}}; opens(p); p.readerSession=function() return p:accountSession(),"account" end; p:download("p","Paper")
 check("first PDF by link: export", last().text:find("Export notes",1,true))
 p=fresh{reply="ok"}; p.ui.document=nil; store.projects={z={file="/x/z.pdf",name="z"}}; opens(p); p:download("p","Paper"); check("later PDFs: nothing", last().kind=="buttons")
+local function plain() return {text="t",page=1,drawer="lighten"} end
+-- KOReader after 2026.07 has to be told the index to remove
+p=fresh(); local asked; p.ui.bookmark={removeItem=function(_,_item,index) asked=index end}; p.ui.annotation.annotations={plain(),plain()}
+p:notesOf("/x/a.pdf").remove(p.ui.annotation.annotations[2]); check("removes by index", asked==2)
+asked=nil; p:notesOf("/x/a.pdf").remove(plain()); check("already gone", asked==nil and not p.removing)
 -- Messages after updating the open PDF come from the new instance
 p=fresh{reply="ok"}; p.ui.annotation.annotations={}; store.auto_comments=true; opens(p); local load_=mods["ol/comments"].load; mods["ol/comments"].load=function() return nil end
 p:download("p","n",true); check("says it after the reload", last().text:find("were not imported",1,true)); mods["ol/comments"].load=load_
