@@ -277,12 +277,22 @@ local function onceOpen(project_id, action)
     end)
 end
 
---- How to give feedback, shown with the first PDF ever downloaded.
+--- How to give feedback, and when it is sent. Shown with the first PDF
+-- that can be commented on, and with the first that cannot.
 function Overleaf:explainNotes(project_id)
-    notify(_("To comment, select text and choose \"Add note\". To suggest a change, select text and choose \"Suggest edit\".")
-        .. "\n\n" .. (self:canComment(project_id)
-            and _("Your notes are sent to Overleaf as comments. Highlights without a note are not sent.")
-            or _("You can read this project but not comment on it. Export notes in the Overleaf menu makes a list of your notes to send to the authors.")))
+    local can_comment = self:canComment(project_id)
+    local text = T(_("Welcome! In an Overleaf PDF, you can select text and choose \"%1\" or \"Suggest edit\"."),
+        can_comment and _("Add comment") or _("Add note"))
+    if not can_comment then
+        text = text .. "\n\n" .. _("Your notes stay on this device, because you can only read this project. To send them to the authors yourself, use Export notes in the Overleaf menu.")
+    else
+        text = text .. "\n\n" .. ({
+            auto = _("Each note is sent to Overleaf when you save it, if Wi-Fi is on."),
+            ask = _("When you close the PDF, you are asked whether to send your notes to Overleaf."),
+            manual = _("Your notes stay on this device until you send them from the Overleaf menu."),
+        })[self:sending()] .. "\n\n" .. _("You can change this under Overleaf → Settings → Send notes.")
+    end
+    notify(text)
 end
 
 --- Downloads the latest PDF. If the existing copy has unsent notes, first
@@ -444,7 +454,10 @@ function Overleaf:download(project_id, name, skip_check)
         record.clsi_server = compiled.clsi_server
         record.sync = nil -- see hintFinder()
         record.downloaded = os.time()
-        local first = next(projects) == nil
+        local first = true
+        for id in pairs(projects) do
+            if self:canComment(id) == self:canComment(project_id) then first = false end
+        end
         projects[project_id] = record
         self:save("projects", projects)
         Trapper:clear()

@@ -84,7 +84,7 @@ end)
 local P = dofile(repo.."/overleaf.koplugin/main.lua")
 local function fresh(opts)
   opts=opts or {}; shown={}; reply=opts.reply or "expired"
-  store={ account={cookie="a",email="e"}, projects={p={file="/x/a.pdf",name="n"}}, auto_send=opts.auto, line_explained=true }
+  store={ account={cookie="a",email="e"}, projects={p={file="/x/a.pdf",name="n"}}, sending=opts.auto and "auto" or "ask", line_explained=true }
   local settings={ readSetting=function(_,k) return store[k] end, saveSetting=function(_,k,v) store[k]=v end,
     delSetting=function(_,k) store[k]=nil end, flush=function() end }
   return setmetatable({ settings=settings, ui={ document={file="/x/a.pdf",getPageCount=function() return 1 end}, annotation={annotations={{text="t",note="n",page=1}}}, handleEvent=function() end } }, P)
@@ -155,7 +155,10 @@ p.ui.document=nil; menu_is("not connected", "Connect, Settings")
 check("no account in settings", names(items[2].sub_item_table_func()):find("^Send notes"))
 store.account={cookie="a"}; menu_is("menu without PDF", "Projects, Settings")
 -- One setting for sending, also from the two of version 0.1.1
-p=fresh(); check("asks by default", p:sending()=="ask"); store.ask_on_close=false; check("old: not asked", p:sending()=="manual"); store.auto_send=true; check("old: automatic", p:sending()=="auto")
+p=fresh(); store.sending=nil; p:explainNotes("p"); check("first PDF: says when notes are sent", last().text:find("when you save it",1,true))
+store.sending="manual"; p:explainNotes("p"); check("first PDF: manual", last().text:find("until you send them",1,true))
+store.account=nil; store.links={p={token="t",name="n"}}; p:explainNotes("p"); check("first PDF: read only", last().text:find("Export notes",1,true) and not last().text:find("Settings",1,true))
+p=fresh(); store.sending=nil; check("automatic by default", p:sending()=="auto"); store.ask_on_close=false; check("old: not asked", p:sending()=="manual"); store.auto_send=true; check("old: automatic", p:sending()=="auto")
 p:sendingMenuItems()[3].callback(); check("chosen", p:sending()=="manual")
 p:onCloseDocument(); check("manual: no reminder", store.prompt==nil); reply="ok"; p:onNetworkConnected(); check("manual: no question on Wi-Fi", #shown==0)
 store.sending="ask"; p:onCloseDocument(); check("ask: reminder", store.prompt~=nil)
@@ -234,9 +237,11 @@ local function opens(q) -- like KOReader: the old instance is closed, a new one 
   q.ui.reloadDocument=function(_,swap) swap(); q:openFile("/x/a.pdf") end end
 local real_rename=os.rename; os.rename=function() return true end
 p=fresh{reply="ok"}; p.ui.document=nil; store.projects={}; opens(p); p:download("p","Paper")
-check("first PDF: how to comment", last().text:find('choose "Add note"',1,true) and last().text:find("are sent to Overleaf",1,true))
+check("first PDF: how to comment", last().text:find('choose "Add comment" or',1,true) and last().text:find("send your notes to Overleaf",1,true))
 p=fresh{reply="ok"}; p.ui.document=nil; store.projects={}; store.links={p={name="n"}}; opens(p); p.readerSession=function() return p:accountSession(),"account" end; p:download("p","Paper")
-check("first PDF by link: export", last().text:find("Export notes",1,true))
+check("first PDF by link: export", last().text:find("Export notes",1,true) and last().text:find('"Add note"',1,true))
+p=fresh{reply="ok"}; p.ui.document=nil; store.projects={z={file="/x/z.pdf",name="z"}}; store.links={z={name="z"}}; opens(p); p:download("p","Paper")
+check("first PDF to comment on, after one by link", last().kind=="info" and last().text:find("send your notes to Overleaf",1,true))
 p=fresh{reply="ok"}; p.ui.document=nil; store.projects={z={file="/x/z.pdf",name="z"}}; opens(p); p:download("p","Paper"); check("later PDFs: nothing", last().kind=="buttons")
 -- Highlights without a note: named before an update removes them
 local function plain() return {text="t",page=1,drawer="lighten"} end

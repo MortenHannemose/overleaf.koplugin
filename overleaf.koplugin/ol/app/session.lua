@@ -66,7 +66,7 @@ end
 function Overleaf:sending()
     -- Two separate settings up to version 0.1.1.
     return self:read("sending") or (self:read("auto_send") and "auto")
-        or (self:read("ask_on_close") == false and "manual") or "ask"
+        or (self:read("ask_on_close") == false and "manual") or "auto"
 end
 
 --- Writes back session cookies that Overleaf renewed, and whether the

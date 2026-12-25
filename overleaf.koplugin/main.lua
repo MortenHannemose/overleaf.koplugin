@@ -358,7 +358,7 @@ function Overleaf:settingsMenuItems()
             end,
         },
         {
-            text = T(_("Check for updates (this is version %1)"), VERSION),
+            text = T(_("Check for updates (current: %1)"), VERSION),
             callback = function() self:checkForUpdate() end,
         },
     }

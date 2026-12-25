@@ -30,9 +30,10 @@ Overleaf's side can break it.
 3. Your projects appear. Choose one; Overleaf compiles it and the PDF opens.
 4. Select text and choose **Add comment**, or **Suggest edit** to propose
    a change.
-5. Close the PDF. The plugin asks whether to send your notes to Overleaf.
+5. With Wi-Fi on, each note is sent to Overleaf when you save it. If any are left
+   when you close the PDF, the plugin asks whether to send them.
 
-<img src="images/menu.png" width="250" alt="The Overleaf menu: Projects, Update PDF, Send 1 note, Comments, Main LaTeX file and Settings.">
+<img src="images/menu.png" width="250" alt="The Overleaf menu: Projects, Update PDF, Send 1 waiting note, Comments, Main LaTeX file and Settings.">
 
 ## Installing
 
@@ -147,10 +148,11 @@ gestures → Links**. This applies to all books.
 A line under a highlight means that its note is not on Overleaf yet. **Settings →
 Send notes** decides when notes are sent:
 
-- **Ask when I close the PDF** (the default). It also asks once when Wi-Fi comes
-  on while you read the PDF.
-- **Automatically:** in the background when you save a note, if Wi-Fi is on. You
-  are only asked about notes that are still unsent when you close the PDF.
+- **Automatically** (the default): in the background when you save a note, if
+  Wi-Fi is on. You are only asked about notes that are still unsent when you
+  close the PDF.
+- **Ask when I close the PDF:** it also asks once when Wi-Fi comes on while you
+  read the PDF.
 - **Only when I choose:** with **Send notes** in the Overleaf menu.
 
 The question on closing only comes right after closing, not another day, and you
