@@ -257,7 +257,8 @@ local function serve(handler, texts, on_close)
         host = "*",
         port = PORT,
         receiveCallback = function(data, client)
-            -- `data` holds the request line and headers only.
+            -- `data` holds the request line and headers. In KOReader after
+            -- 2026.07 the body follows, after an empty line.
             local method, uri = data:match("^(%u+) ([^ ?]*)")
             local path = uri and uri:match("^/" .. key .. "(/?.*)$")
             if not path then
@@ -280,10 +281,21 @@ local function serve(handler, texts, on_close)
             local body
             if method == "POST" then
                 local length = tonumber(data:lower():match("\ncontent%-length:%s*(%d+)"))
-                client:settimeout(5, "t")
-                body = length and length <= 65536 and client:receive(length)
+                local err, partial = "too long", nil
+                local received = data:match("\r\n\r\n(.*)$") or ""
+                if length and length <= 65536 then
+                    if #received == length then
+                        body = received
+                    else -- not there yet: KOReader only waits 0.1 seconds
+                        client:settimeout(5, "t")
+                        body, err, partial = client:receive(length)
+                    end
+                end
                 if not body then
-                    return respond(server, client, "400 Bad Request", "Bad request", "text/plain")
+                    -- Without the text itself, which may be a login.
+                    logger.warn("Overleaf: form did not arrive:", err, #(partial or ""), "of", length, "bytes")
+                    return respond(server, client, "400 Bad Request", htmlPage(
+                        "<h2>The text did not arrive completely</h2>\n<p>Go back to the previous page and send it again.</p>"))
                 end
             end
             local status, content, content_type, finished = handler(method, path == "" and "/" or path, body, url, key,
