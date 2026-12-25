@@ -317,7 +317,7 @@ q.ui.highlight:showHighlightNoteOrDialog(1); dialog=last(); check("tap reopens i
 dialog.typed="newer"; button(dialog,"Save suggestion")(); check("changed", notes[1].overleaf_replacement=="newer" and notes[1].note=="Suggested edit: newer")
 q:sendNotes("p"); check("suggestion sent", sent_edit[1]=="newer" and sent_edit[2]==nil and #q:pendingNotes()==0)
 notes[1]={text="old",page=1,overleaf_replacement="",note="Suggested edit: delete this",overleaf_sent=1}; q.ui.highlight:showHighlightNoteOrDialog(1); check("sent edit can be read", last().kind=="viewer" and last().text:find("delete this",1,true))
-q:editSuggestion(hl,"old"); button(last(),"Suggest deletion")(); check("deletion", notes[1].overleaf_replacement=="" and notes[1].note=="Suggested edit: delete this")
+q:editSuggestion(hl,"old"); last().typed=""; button(last(),"Save suggestion")(); check("deletion", notes[1].overleaf_replacement=="" and notes[1].note=="Suggested edit: delete this")
 -- After an update: a clean PDF, or exactly what is open on Overleaf
 local function person(e) return {email=e,first_name=e} end
 local function update(auto, load)

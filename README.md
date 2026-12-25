@@ -13,7 +13,7 @@ to Overleaf as comments or suggested edits.
 
 | Comment on the PDF | Discuss | Suggest an edit |
 |---|---|---|
-| <img src="images/page.png" width="250" alt="A page of a paper with two highlights. One has a line under it: its note is not sent yet."> | <img src="images/thread.png" width="250" alt="A comment thread between two authors, with buttons to reply and resolve."> | <img src="images/suggest.png" width="250" alt="A dialog to change the LaTeX source of a highlighted sentence, or suggest deleting it."> |
+| <img src="images/page.png" width="250" alt="A page of a paper with two highlights. One has a line under it: its note is not sent yet."> | <img src="images/thread.png" width="250" alt="A comment thread between two authors, with buttons to reply and resolve."> | <img src="images/suggest.png" width="250" alt="A dialog to change the LaTeX source of a highlighted sentence."> |
 
 (The paper and its authors are invented.)
 
@@ -28,8 +28,8 @@ Overleaf's side can break it.
    computer or phone**, and follow the steps on the page it gives you. For your
    account you need a computer; see [Connecting](#connecting).
 3. Your projects appear. Choose one; Overleaf compiles it and the PDF opens.
-4. Select text and choose **Add note** to comment, or **Suggest edit
-   (Overleaf)** to propose a change.
+4. Select text and choose **Add note** to comment, or **Suggest edit** to
+   propose a change.
 5. Close the PDF. The plugin asks whether to send your notes to Overleaf.
 
 <img src="images/menu.png" width="250" alt="The Overleaf menu: Projects, Update PDF, Send 1 note, Comments, Main LaTeX file and Settings.">
@@ -135,9 +135,9 @@ gestures → Links**. This applies to all books.
 
 - **Comment:** select text and choose **Add note**. A highlight without a note is
   not sent.
-- **Suggest an edit:** select text, choose **Suggest edit (Overleaf)** and change
-  it, or choose **Suggest deletion**. With Wi-Fi on you edit the LaTeX source, so
-  markup and formulas are kept; without it, the text as in the PDF.
+- **Suggest an edit:** select text, choose **Suggest edit** and change it, or
+  save it empty to suggest deleting the text. With Wi-Fi on you edit the LaTeX
+  source, so markup and formulas are kept; without it, the text as in the PDF.
 - **A single word:** in Overleaf PDFs, a long-press on a word opens this menu
   instead of the dictionary, which is in the menu. You can turn this off in the
   settings.

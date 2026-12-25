@@ -324,7 +324,7 @@ end
 function Overleaf:addHighlightButton()
     self.ui.highlight:addToHighlightDialog("13_overleaf_suggest", function(this)
         return {
-            text = _("Suggest edit (Overleaf)"),
+            text = _("Suggest edit"),
             show_in_highlight_dialog_func = function()
                 return self:currentProject() ~= nil
             end,
@@ -366,7 +366,7 @@ function Overleaf:onDictButtonsReady(popup, buttons)
     if popup.is_wiki or not popup.highlight or not self:currentProject() then return end
     table.insert(buttons, 1, { {
         id = "overleaf_suggest",
-        text = _("Suggest edit (Overleaf)"),
+        text = _("Suggest edit"),
         callback = function()
             local highlight = popup.highlight
             local selected = highlight.selected_text and highlight.selected_text.text
@@ -445,33 +445,32 @@ function Overleaf:editSuggestion(highlight, selected, source, reason, item)
             notify(_("Saved. Send it from the Overleaf menu when you are ready."), 3)
         end
     end
-    local first_row = {
-        { text = _("Suggest deletion"), callback = function() save("") end },
-    }
+    local buttons = { {
+        { text = _("Cancel"), id = "close", callback = close },
+        {
+            text = _("Save suggestion"),
+            is_enter_default = true,
+            callback = function() save(dialog:getInputText()) end,
+        },
+    } }
     if item then
-        table.insert(first_row, 1, {
+        table.insert(buttons, 1, { {
             text = _("Remove suggestion"),
             callback = function()
                 UIManager:close(dialog)
                 self:notesOf(self.ui.document.file).remove(item)
                 UIManager:setDirty(self.ui.dialog, "ui")
             end,
-        })
+        } })
     end
     dialog = InputDialog:new{
         title = source and _("Replace the LaTeX source with:") or _("Replace the selected text with:"),
         description = not source and reason
             and T(_("This is the text as shown in the PDF, not its LaTeX source: %1."), reason) or nil,
         input = item and item.overleaf_replacement or original,
+        input_hint = _("Save it empty to suggest deleting the text."),
         allow_newline = source ~= nil,
-        buttons = { first_row, {
-            { text = _("Cancel"), id = "close", callback = close },
-            {
-                text = _("Save suggestion"),
-                is_enter_default = true,
-                callback = function() save(dialog:getInputText()) end,
-            },
-        } },
+        buttons = buttons,
     }
     UIManager:show(dialog)
     dialog:onShowKeyboard()

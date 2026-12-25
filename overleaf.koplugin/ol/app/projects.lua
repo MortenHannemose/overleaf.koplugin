@@ -279,7 +279,7 @@ end
 
 --- How to give feedback, shown with the first PDF ever downloaded.
 function Overleaf:explainNotes(project_id)
-    notify(_("To comment, select text and choose \"Add note\". To suggest a change, select text and choose \"Suggest edit (Overleaf)\".")
+    notify(_("To comment, select text and choose \"Add note\". To suggest a change, select text and choose \"Suggest edit\".")
         .. "\n\n" .. (self:canComment(project_id)
             and _("Your notes are sent to Overleaf as comments. Highlights without a note are not sent.")
             or _("You can read this project but not comment on it. Export notes in the Overleaf menu makes a list of your notes to send to the authors.")))
