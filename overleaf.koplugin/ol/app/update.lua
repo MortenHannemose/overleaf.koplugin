@@ -14,6 +14,7 @@ local Updater = require("ol/updater")
 local VERSION = require("ol/version")
 
 local Widgets = require("ol/app/widgets")
+local failed = Widgets.failed
 local notify = Widgets.notify
 
 local CHECK_EVERY = 7 * 24 * 3600
@@ -47,7 +48,7 @@ function Overleaf:checkForUpdate()
         local release, err = Updater.latest(Session:new{})
         Trapper:clear()
         if not release then
-            notify(T(_("Could not look for a new version: %1"), err))
+            failed(T(_("Could not look for a new version: %1"), err), function() self:checkForUpdate() end)
             return
         end
         self:save("update", { checked = os.time(), version = release.version })
@@ -73,7 +74,8 @@ function Overleaf:installUpdate(release)
             function(step, total) progress(T(_("Downloading file %1 of %2…"), step, total), step > 1) end)
         Trapper:clear()
         if not ok then
-            notify(T(_("Could not update; you still have version %1.\n\n%2"), VERSION, err))
+            failed(T(_("Could not update; you still have version %1.\n\n%2"), VERSION, err),
+                function() self:installUpdate(release) end)
             return
         end
         local text = T(_("Updated to version %1. It is used once KOReader has restarted."), release.version)

@@ -31,10 +31,11 @@ There are two ways to connect. You can use either one or both.
 | Set up from | a computer or phone | a computer |
 | Read the PDF | yes | yes |
 | See collaborators' comments | no | yes |
-| Export notes to send yourself | yes | yes |
+| Export notes to send yourself | yes | if you cannot comment on the project |
 | Send notes as comments and suggested edits | no | yes |
 
-Use **Overleaf → Connect → Connect from a computer or phone**. The reader shows
+Use **Overleaf → Connect → Connect from a computer or phone** (once something
+is connected, this is under **Overleaf → Settings → Account**). The reader shows
 an address and a QR code for it, and serves a page there while that screen is
 open. The computer or phone has to be on the same Wi-Fi network.
 
@@ -67,7 +68,7 @@ Overleaf ends a login after 5 days without use. The plugin uses it whenever
 the reader's Wi-Fi is on, and using Overleaf in the browser counts too. When it does end, the plugin does not interrupt your
 reading: it says so, and offers to connect again, the next time you use it for
 something that needs the login. Until then it stops offering to send notes and
-sending them automatically, and **Connect** shows "login ended". Your notes
+sending them automatically, and the Overleaf menu shows "Login ended: connect again". Your notes
 stay on the reader.
 
 The login gives full access to your Overleaf account, so keep in mind:
@@ -78,19 +79,19 @@ The login gives full access to your Overleaf account, so keep in mind:
 - The page's address ends in a random 4-character code, which keeps others
   on the network out. After 5 wrong addresses the page closes, and opening it
   again gives a new code.
-- **Connect → Account** removes it from the device. Logging out in the browser
+- **Settings → Account** removes it from the device. Logging out in the browser
   it came from ends it.
 
 ## Reading
 
 **Overleaf → Projects** lists your projects and the ones added by sharing
 link. The last known list is shown at once and refreshed while you look at it. Choosing a project you have already downloaded opens your copy. If
-Overleaf reports changes since that copy (the list shows "changed"), you are
+Overleaf reports changes since that copy (the list shows "changed on Overleaf"), you are
 asked whether to download the latest version first. Projects you have not
-downloaded yet are compiled on Overleaf and saved in the download folder (by
+downloaded yet are compiled on Overleaf (tap **Stop** if it takes too long) and saved in the download folder (by
 default `Overleaf/` in your home folder).
 
-**Update this PDF** downloads the latest version from inside the reader.
+**Update PDF** downloads the latest version from inside the reader.
 Because highlights are stored as positions on the page, they would sit on
 the wrong text in a changed PDF, so updating offers to send unsent notes first
 and takes everything that is already on Overleaf off the PDF. The new PDF is
@@ -98,9 +99,9 @@ then either:
 
 - **clean** (the default), or
 - **the same as Overleaf**, with all open comments, yours included, when
-  **Settings → Import Overleaf comments when downloading a PDF** is on.
+  **Settings → Import comments with each download** is on.
 
-**Settings → Main LaTeX file** (while the PDF is open) chooses which `.tex` file the reader builds, for
+**Main LaTeX file** in the menu (while the PDF is open) chooses which `.tex` file the reader builds, for
 example a single-column version that reads better on a small screen. By
 default it builds the same file as the Overleaf editor. The choice is kept
 on the reader only and does not change the project on Overleaf. Choosing a
@@ -126,16 +127,24 @@ to all books, not just Overleaf PDFs.
   dictionary is in that menu. Turn this off under **Settings → Show highlight
   menu for single words**.
 
-Notes stay on the reader until you send them with **Overleaf → Send notes to
-Overleaf**. The plugin also offers to send them when you close the PDF and
-when Wi-Fi comes on while you read (once per PDF). The reminder on closing
-can be turned off under **Overleaf → Settings**. Unsent notes have a line
-under their highlight; it goes away once they are sent.
+**Settings → Send notes** decides when your notes go to Overleaf:
 
-With **Settings → Send notes automatically**, each note is sent in the
-background as soon as you save it, if Wi-Fi is on, so you can keep reading
-while it goes out. It never turns Wi-Fi on. If you close the PDF while a
-note is still being sent, the plugin finishes sending it first.
+- **Ask when I close the PDF** (the default): the plugin also asks when Wi-Fi
+  comes on while you read the PDF (once), but never while another book is open.
+- **Automatically**: each note is sent in the background as soon as you save
+  it, if Wi-Fi is on, so you can keep reading while it goes out. It never turns
+  Wi-Fi on. If notes are still unsent when you close the PDF, for example
+  because Wi-Fi is off, the plugin asks whether to send them; otherwise they are
+  sent the next time you have that PDF open with Wi-Fi on. If you close the PDF while a note is still
+  being sent, the plugin finishes sending it first.
+- **Only when I choose**: notes stay on the reader until you send them.
+
+The question on closing only comes right after closing, not when you pick up
+the reader again another day.
+
+**Overleaf → Send notes** sends them at any time. With automatic sending, it
+is only in the menu when notes are waiting. Unsent notes have a line under
+their highlight; it goes away once they are sent.
 
 If you change the note of a comment you already sent, the comment on
 Overleaf is changed to match: the note gets a line under it again until the
@@ -165,8 +174,8 @@ right words when collaborators have changed the file since your PDF was
 compiled. The SyncTeX line comes from your (older) PDF and is only used to
 choose between repeated passages and for the whole-line fallback.
 
-The report after sending says how many notes could not be matched word for
-word. A suggested edit is sent as a tracked change, which collaborators can
+When you send notes yourself, the report names those that could not be matched
+word for word. Their threads say so too, also after automatic sending. A suggested edit is sent as a tracked change, which collaborators can
 accept or reject, when you have edit access, the project has track changes (a
 paid Overleaf feature) and the passage matched exactly (for a suggestion made on the LaTeX source:
 the source has not changed since). Otherwise it is
@@ -175,8 +184,8 @@ changes the source without track changes.
 
 Notes that could not be sent stay on the reader and are retried next time.
 
-**Export notes** works with a sharing link alone, for example when you
-review a paper you are not a collaborator on. It lists every note with the
+**Export notes** is in the menu for projects you cannot comment on, for example
+when you review a paper with only a sharing link. It lists every note with the
 LaTeX file and line it refers to (found the same way as above), the page,
 the highlighted text and your note or suggested replacement. The reader
 shows a QR code; on the phone you can copy the list, download it or start an
@@ -184,7 +193,8 @@ email with it. It is also saved as a text file next to the PDF. Without a
 connection to Overleaf the list gives page numbers only, and the reader says
 why.
 
-**Comments → List comments** lists the project's open comments in page order. Opening one
+**Comments → List comments** lists the project's open comments in page order, as they are on Overleaf now. Those whose
+words are not in your PDF are marked "not found in PDF". Opening one
 shows the thread; **Show on p. N** turns to that page and marks the commented
 words; you can also reply or resolve. If a reply cannot be sent, its text stays
 in the dialog so you can try again. Overleaf shows comments only to
@@ -192,8 +202,7 @@ collaborators, so this and **Comments → Import Overleaf comments to PDF** need
 
 **Comments → Import Overleaf comments to PDF** downloads all open comments, yours included, and shows them on the PDF itself,
 as normal highlighted notes; tap one to read the thread, reply or resolve it. To fetch them
-every time a PDF is downloaded or updated, turn on **Settings → Import Overleaf
-comments when downloading a PDF**. Fetching reads the LaTeX files that have
+every time a PDF is downloaded or updated, turn on **Settings → Import comments with each download**. Fetching reads the LaTeX files that have
 comments. The plugin then searches the PDF for each one, and asks Overleaf
 only about those it does not find. The message
 shows how far it has come; tap it to stop

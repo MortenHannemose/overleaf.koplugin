@@ -8,6 +8,8 @@ local sent_context
 local sent_edit
 local resolved_threads, remote_threads, new_pdf = {}, {}
 local fork_fails, meanwhile, pipe
+local placement
+local press_stop, stopped_compiles = nil, 0
 local shown, online, reply = {}, true, "expired"
 local function any() local t = {}; return setmetatable(t, {__index=function() return function() end end}) end
 local later -- when set, collects scheduled functions instead of running them
@@ -23,7 +25,10 @@ local mods = {
  dispatcher={ registerAction=function(_,name,o) registered[name]=o end },
  gettext=gettext, ["ui/uimanager"]=ui, ["ui/widget/confirmbox"]=widget("confirm"), ["ui/widget/infomessage"]=widget("info"),  ["ui/widget/buttondialog"]=widget("buttons"),
  ["ui/network/manager"]={ isOnline=function() return online end, isConnected=function() return online end, runWhenOnline=function(_,f) f() end },
- ["ui/trapper"]={ wrap=function(_,f) coroutine.wrap(f)() end, info=function() return true end, clear=function() end, reset=function() end, setPausedText=function() end },
+ ["ui/trapper"]={ wrap=function(_,f) coroutine.wrap(f)() end, info=function() return true end, clear=function() end, reset=function() end, setPausedText=function() end,
+   dismissableRunInSubprocess=function(_,task,dialog) if fork_fails then return false end
+     if press_stop then dialog.dismiss_callback=function() end; dialog.buttons[1][1].callback(); return false end
+     return true, task() end },
  ["ui/widget/container/widgetcontainer"]={ extend=function(_,o) o.__index=o; return o end },
  device={screen=any()}, ["ffi/util"]={
    runInSubProcess=function(f)
@@ -37,6 +42,7 @@ local mods = {
  ["ui/widget/menu"]={ new=function(_,o) o.kind="menu"; o.text=o.title
    o.switchItemTable=function(m,title,items) m.text=title; m.item_table=items end; return o end },
  ["ui/widget/textviewer"]=widget("viewer"),
+ ["ui/widget/notification"]={ notify=function(_,text) shown[#shown+1]={kind="brief",text=text} end },
  ["document/documentregistry"]={ openDocument=function() return new_pdf end },
  ["ui/widget/inputdialog"]={ new=function(_,o) o.kind="input"; o.onShowKeyboard=function() end; o.onCloseKeyboard=function() end; o.getInputText=function() return o.typed end; return o end }, datastorage={ getSettingsDir=function() return "." end },
  ["ol/pairing"]={ share=function(_,_t,_text,_f,remark) shown[#shown+1]={kind="share",text=remark} return true end },
@@ -58,6 +64,7 @@ local mods = {
    function s:requestJson() return nil,"offline" end
    function s:compile() if reply=="ok" then return {build="b2",pdf_url="u",size=1} end return nil,"no pdf" end
    function s:download() return true end
+   function s:stopCompile() stopped_compiles=stopped_compiles+1; return {} end
    function s:openSharedProject() return nil,"bad link" end
    return s end },
  ["ol/realtime"]={},
@@ -65,7 +72,7 @@ local mods = {
    locate=function(list) for _,c in ipairs(list) do c.rects={{x=1,y=1,w=1,h=1}}; c.text="word" end return true end,
    words=function() return {"word"} end, findOnPage=function() return {{x=1,y=1,w=1,h=1}},"word" end },
  ["ol/feedback"]={ open=function() if reply~="ok" then return nil,"no channel" end
-   return { close=function() end, comment=function(_,_t,note,_h,context) sent_context=context; return {thread="T"..note,doc="d1",placement="exact"} end,
+   return { close=function() end, comment=function(_,_t,note,_h,context) sent_context=context; return {thread="T"..note,doc="d1",placement=placement or "exact"} end,
      replace=function(_,_t,r,_h,note) sent_edit={r,note}; return {kind="tracked",doc="d1"} end } end },
  ["ol/util"]={ parseIsoUtc=function(x) return x=="new" and 1e9 or 0 end, jsonEncode=function(t) return t end, jsonDecode=function(t) return t end, parseCredential=function() return {kind="cookie",value="new"} end },
 }
@@ -76,7 +83,7 @@ end)
 local P = dofile(repo.."/overleaf.koplugin/main.lua")
 local function fresh(opts)
   opts=opts or {}; shown={}; reply=opts.reply or "expired"
-  store={ account={cookie="a",email="e"}, projects={p={file="/x/a.pdf",name="n"}}, auto_send=opts.auto }
+  store={ account={cookie="a",email="e"}, projects={p={file="/x/a.pdf",name="n"}}, auto_send=opts.auto, line_explained=true }
   local settings={ readSetting=function(_,k) return store[k] end, saveSetting=function(_,k,v) store[k]=v end,
     delSetting=function(_,k) store[k]=nil end, flush=function() end }
   return setmetatable({ settings=settings, ui={ document={file="/x/a.pdf",getPageCount=function() return 1 end}, annotation={annotations={{text="t",note="n",page=1}}}, handleEvent=function() end } }, P)
@@ -94,7 +101,8 @@ check("not stuck busy", not p.busy)
 reply="ok"; p:addCredential("x"); check("reconnect clears", p:canSend() and not p.auto_send_paused)
 p=fresh(); p:onNetworkConnected(); reply="ok"; p:onNetworkConnected(); check("recovery offers to send", store.account.ended==nil and #shown==1 and shown[1].text:find("Wi%-Fi is on"))
 p=fresh(); p:onNetworkConnected(); reply="offline"; p:onNetworkConnected(); check("network error keeps state", store.account.ended==true and #shown==0)
-p=fresh{auto=true,reply="offline"}; p:onAnnotationsModified({}); check("other autosend failures still shown", #shown==1 and shown[1].kind=="info")
+p=fresh{auto=true,reply="offline"}; p:onAnnotationsModified({}); check("other autosend failures: brief, once", #shown==1 and shown[1].kind=="brief"); p:onAnnotationsModified({}); check("not after every note", #shown==1)
+p:onNetworkConnected(); check("again when Wi-Fi comes back", #shown==2 and shown[2].kind=="brief")
 p=fresh(); store.account=nil; p:runOnline(function() p:projectSession("p") end)
 check("projectSession message", #shown==1 and shown[1].text=="This project is no longer connected.")
 -- The login check in a subprocess
@@ -112,7 +120,7 @@ local function listed(r) local q=fresh{reply=r}; store.listing={{id="p",name="n"
   later={}; q:showProjects(); return q end
 p=listed("ok"); local menu=shown[1]
 check("old list shown at once", #shown==1 and menu.kind=="menu" and menu.text:find("refreshing",1,true))
-runLater(); check("list refreshed in place", #shown==1 and menu.text=="Overleaf projects" and menu.item_table[1].mandatory=="changed")
+runLater(); check("list refreshed in place", #shown==1 and menu.text=="Overleaf projects" and menu.item_table[1].mandatory=="changed on Overleaf")
 menu.item_table[1].callback(); check("opens after refresh", #p.opened==1 and p.opened[1]==true)
 p=listed("ok"); shown[1].item_table[1].callback(); check("waits for the refresh", #p.opened==0 and shown[2].kind=="info")
 runLater(); check("then notices the change, once", #p.opened==1 and p.opened[1]==true)
@@ -125,12 +133,50 @@ p=fresh{reply="ok"}; p:showProjects(); check("first time loads the list", #shown
 -- The menu, with and without an Overleaf PDF open
 local function names(items) local t={}; for i,x in ipairs(items) do t[i]=(x.text or x.text_func()):gsub("[:(].*",""):gsub(" $","") end; return table.concat(t,", ") end
 p=fresh(); local items=p:menuItems()
-check("menu: "..names(items), names(items)=="Projects, Update this PDF, Send notes to Overleaf, Export notes, Comments, Connect, Settings")
-check("comments menu", names(items[5].sub_item_table)=="List comments, Import Overleaf comments to PDF")
+check("menu: "..names(items), names(items)=="Projects, Update PDF, Send 1 note, Comments, Main LaTeX file, Settings")
+check("comments menu", names(items[4].sub_item_table)=="List comments, Import Overleaf comments to PDF")
 p.downloadDir=function() return "x" end
-check("main file in settings", names(items[7].sub_item_table_func()):find("Download folder, Main LaTeX file",1,true))
-p.ui.document=nil; items=p:menuItems(); check("menu without PDF", names(items)=="Projects, Connect, Settings")
-check("no main file without PDF", not names(items[3].sub_item_table_func()):find("Main LaTeX",1,true))
+local function menu_is(label, wanted) items=p:menuItems(); check(label..": "..names(items), names(items)==wanted) end
+check("account first in settings", names(items[6].sub_item_table_func()):find("^Account, Send notes, Import"))
+store.projects.p.downloaded=os.time(); check("says how old the PDF is", p:menuItems()[2].text:find("^Update PDF %(yours: %d%d:%d%d%)$"))
+p.ui.annotation.annotations={}; items=p:menuItems(); check("nothing to send: grey", items[3].text=="Send notes" and items[3].enabled==false)
+store.sending="auto"; menu_is("automatic: no sending", "Projects, Update PDF, Comments, Main LaTeX file, Settings")
+p.ui.annotation.annotations={{text="t",note="n",page=1}}; menu_is("automatic: waiting", "Projects, Update PDF, Send 1 waiting note, Comments, Main LaTeX file, Settings")
+store.account.ended=true; check("ended login", names(p:menuItems()):find("Login ended",1,true)); store.account.ended=nil
+store.listing={{id="p",name="n",access="readOnly"}}; menu_is("read-only collaborator", "Projects, Update PDF, Comments, Export 1 note, Main LaTeX file, Settings")
+p:sendNotes("p"); check("read-only: told", #shown==1 and shown[1].text:find("not comment on it",1,true))
+store.listing=nil; store.links={p={name="n"}}; menu_is("link beside an account", "Projects, Update PDF, Export 1 note, Main LaTeX file, Settings")
+store.account=nil; menu_is("link only", "Projects, Update PDF, Export 1 note, Main LaTeX file, Settings")
+store.links=nil; menu_is("not connected, with a PDF", "Connect, Export 1 note, Settings")
+p.ui.document=nil; menu_is("not connected", "Connect, Settings")
+check("no account in settings", names(items[2].sub_item_table_func()):find("^Send notes"))
+store.account={cookie="a"}; menu_is("menu without PDF", "Projects, Settings")
+-- One setting for sending, also from the two of version 0.1.1
+p=fresh(); check("asks by default", p:sending()=="ask"); store.ask_on_close=false; check("old: not asked", p:sending()=="manual"); store.auto_send=true; check("old: automatic", p:sending()=="auto")
+p:sendingMenuItems()[3].callback(); check("chosen", p:sending()=="manual")
+p:onCloseDocument(); check("manual: no reminder", store.prompt==nil); reply="ok"; p:onNetworkConnected(); check("manual: no question on Wi-Fi", #shown==0)
+store.sending="ask"; p:onCloseDocument(); check("ask: reminder", store.prompt~=nil)
+-- Automatic: asks about what is left on closing, also without Wi-Fi, but not days later
+local function closed(mode, ago) local q=fresh{reply="ok"}; store.sending=mode; online=false; q:onCloseDocument()
+  if store.prompt then store.prompt.closed=os.time()-ago end
+  q.notesOf=function() return {annotations={{text="t",note="n",page=1}}} end; q.ui.document=nil; q:offerToSendAfterClose(); online=true; return q end
+closed("auto",2); check("automatic, no Wi-Fi: asks", #shown==1 and shown[1].kind=="confirm" and shown[1].ok_text=="Send")
+closed("ask",2); check("ask, no Wi-Fi: asks", #shown==1 and shown[1].kind=="confirm")
+closed("manual",2); check("manual: does not ask", #shown==0)
+p=closed("auto",3*86400); check("days later: silent, and forgotten", #shown==0 and store.prompt==nil)
+p:onNetworkConnected(); check("also when Wi-Fi comes on", #shown==0)
+store.prompt={project_id="p",file="/x/a.pdf"}; p:offerToSendAfterClose(); check("left by an older version: silent", #shown==0)
+-- The line under unsent notes is explained once
+p=fresh(); store.line_explained=nil; reply="ok"; local first=p.ui.annotation.annotations[1]
+p:onAnnotationsModified({{text="plain"}}); check("not for a plain highlight", #shown==0)
+p:onAnnotationsModified({first}); check("line explained", #shown==1 and shown[1].text:find("^The line under")); p:onAnnotationsModified({first}); check("once", #shown==1)
+-- Dates
+local when=require("ol/app/widgets").when
+local now=os.time{year=2026,month=3,day=2,hour=10,min=5}
+local function at(...) local y,m,d,h,mi=...; return when(os.time{year=y,month=m,day=d,hour=h,min=mi},now) end
+check("today", at(2026,3,2,0,1)=="00:01"); check("yesterday", at(2026,3,1,23,59)=="yesterday 23:59")
+check("this week", at(2026,2,24,14,32)=="Tue 14:32"); check("a week ago", at(2026,2,23,14,32)=="23 Feb"); check("last year", at(2025,12,5,9,0)=="5 Dec 2025")
+check("clock was wrong", at(2027,1,5,9,0)=="5 Jan 2027")
 -- Gestures
 p=fresh(); p:onDispatcherRegisterActions()
 local calls={}; for _,m in ipairs{"showProjects","sendNotes","download","showComments","getComments","exportNotes"} do p[m]=function(_,id) calls[#calls+1]=m..":"..tostring(id) end end
@@ -152,11 +198,30 @@ p.ui.bookmark={removeItem=function(_,x) for i,y in ipairs(p.ui.annotation.annota
 p.ui.reloadDocument=function() reloaded=true end
 store.projects.p.build="b1"; p:download("p","n",true)
 check("updated", reloaded and store.projects.p.build=="b2" and #p.ui.annotation.annotations==1 and kept.overleaf_build=="b1")
-p=fresh{reply="offline"}; p:download("p","n",true); check("failed update reported", #shown==1 and shown[1].text=="Could not get the PDF: no pdf")
+p=fresh{reply="offline"}; p:download("p","n",true); check("failed update reported", last().text=="Could not get the PDF: no pdf" and last().ok_text=="Try again")
+reply="ok"; local again_id; p.download=function(_,id,_n,skip) again_id=skip and id end; last().ok_callback(); check("tried again", again_id=="p")
+p=fresh{reply="ok"}; press_stop=true; p:download("p","n",true); press_stop=nil
+check("compile stopped", #shown==1 and shown[1].kind=="buttons" and shown[1].is_closed and stopped_compiles==1 and store.projects.p.build==nil and not p.busy)
+fork_fails=true; p:download("p","n",true); fork_fails=nil; check("compiles without a subprocess", store.projects.p.build=="b2")
+p=fresh{reply="offline"}; p:showProjects(); check("no list: try again", #shown==1 and shown[1].ok_text=="Try again")
+store.links={a={name="Zoo"},b={name="ant"}}; shown={}; p:showProjects(); check("links listed below it, sorted", shown[1].kind=="menu" and shown[1].item_table[1].text=="ant" and shown[2].ok_text=="Try again")
+p=fresh{reply="offline"}; p:sendNotes("p"); check("sending: try again", last().ok_text=="Try again"); reply="ok"; last().ok_callback(); check("sent then", #p:pendingNotes()==0)
 p=fresh{reply="ok"}; p.ui.document.getTextBoxes=function() return {} end
 p.ui.annotation.addItem=function(a,x) table.insert(a.annotations,x) end; p:getComments("p")
 check("comment imported", #p.ui.annotation.annotations==2 and p.ui.annotation.annotations[2].note=="Someone: hi" and #p:pendingNotes()==1)
 p=fresh{reply="ok"}; p:showComments("p"); check("comments listed", last().kind=="menu" and #last().item_table==1)
+-- What could only be placed roughly is named when the user sends, and said in its thread
+placement="line"; p=fresh{reply="ok"}; note=p.ui.annotation.annotations[1]; p:sendNotes("p")
+check("rough note named", last().text:find("nearest text or the whole line:\n• “t”",1,true) and note.overleaf_rough)
+p=fresh{reply="ok",auto=true}; note=p.ui.annotation.annotations[1]; p:onAnnotationsModified({note})
+check("automatic: no list", #shown==1 and shown[1].kind=="brief" and shown[1].text=="Sent to Overleaf." and note.overleaf_rough)
+p:showImported("p",note); check("but in its thread", last().text:find("not found word for word",1,true)); placement=nil
+-- Comments that are not in the PDF
+local locate=mods["ol/comments"].locate; mods["ol/comments"].locate=function(list) for _,c in ipairs(list) do c.page=nil end return true end
+p=fresh{reply="ok"}; p:showComments("p"); check("marked in the list", last().item_table[1].mandatory=="not found in PDF")
+last().item_table[1].callback(); check("and in the thread", last().text:find("not found in your PDF",1,true))
+p.ui.annotation.annotations[2]={text="w",page=7,pboxes={{x=1,y=1,w=1,h=1}},overleaf_thread="t1",overleaf_imported=true,overleaf_sent=1}
+p:showComments("p"); check("page of the imported one", last().item_table[1].mandatory=="p. 7"); mods["ol/comments"].locate=locate
 -- Reply and resolve
 local function button(w,text) for _,row in ipairs(w.buttons_table or w.buttons) do for _,b in ipairs(row) do if b.text==text then return b.callback end end end end
 local function thread()
@@ -250,8 +315,13 @@ placed[1].note="changed"; check("own fetched comment can be edited", #q:pendingN
 local edits=0; q.ui.highlight={showHighlightNoteOrDialog=function() edits=edits+1 end}; q:addThreadOnTap(); reply="offline"
 placed[1].note="mine"; q.ui.highlight:showHighlightNoteOrDialog(1); check("own comment: thread, can be edited", last().kind=="viewer" and button(last(),"Reply") and button(last(),"Edit or delete my note"))
 q.ui.highlight:showHighlightNoteOrDialog(2); check("someone else's: thread", last().kind=="viewer" and button(last(),"Reply") and not button(last(),"Edit or delete my note") and edits==0)
-placed=update(true,function() return nil,"no" end); check("failed fetch is said", #placed==0 and last().text:find("were not fetched",1,true))
+placed=update(true,function() return nil,"no" end); check("failed fetch is said", #placed==0 and last().text:find("were not imported",1,true) and last().ok_text=="Try again")
 new_pdf=nil
+-- The question after closing a PDF waits while another book is open
+q=fresh{reply="ok"}; store.prompt={project_id="p",file="/x/a.pdf",closed=os.time()}; q.ui.document.file="/x/novel.epub"
+q:offerToSendAfterClose(); check("not in another book", #shown==0 and store.prompt~=nil)
+q.notesOf=function() return {annotations={{text="t",note="n"}}} end; q.ui.document=nil
+q:offerToSendAfterClose(); check("asked in the file manager", #shown==1 and shown[1].kind=="confirm" and store.prompt==nil)
 -- Account and links
 q=fresh(); store.account.ended=true; local again; q.pair=function() again=true end; q:connectMenuItems()[1].callback()
 check("ended login: connect first", last().kind=="buttons" and last().buttons[1][1].text=="Connect again"); last().buttons[1][1].callback(); check("connects", again and store.account~=nil)

@@ -23,6 +23,7 @@ local commentProgress = Widgets.commentProgress
 local notify = Widgets.notify
 local pageWords = Widgets.pageWords
 local showMenu = Widgets.showMenu
+local when = Widgets.when
 
 local Overleaf = {}
 
@@ -136,9 +137,10 @@ end
 --- Loads a project's open comments inside runOnline(), telling the user
 -- when that fails.
 -- @param document optional: the PDF to find them in; compiled: see locateComments()
+-- @param retry function() trying the whole job again
 -- @return list of comments, settings key of the session -- or nil
-function Overleaf:loadComments(project_id, document, compiled)
-    local session, key, link = self:projectSession(project_id)
+function Overleaf:loadComments(project_id, document, compiled, retry)
+    local session, key, link = self:projectSession(project_id, retry)
     if not session then return end
     local message = link and _("Overleaf shows comments only to collaborators, not through a view-only sharing link.")
         or _("Could not load comments: %1")
@@ -148,7 +150,7 @@ function Overleaf:loadComments(project_id, document, compiled)
             return nil, "cancelled"
         end
         return loaded, err
-    end)
+    end, { retry = not link and retry or nil })
     Trapper:clear()
     return list, key
 end
@@ -163,7 +165,8 @@ function Overleaf:getComments(project_id)
         local document = open and self.ui.document or require("document/documentregistry"):openDocument(record.file)
         if not document then return end
         local list = self:loadComments(project_id, document,
-            record.build and { build = record.build, clsi_server = record.clsi_server })
+            record.build and { build = record.build, clsi_server = record.clsi_server },
+            function() self:getComments(project_id) end)
         if not open then document:close() end -- also tells the registry
         if not list then return end
         local shown, missed = self:placeComments(self:notesOf(record.file), list)
@@ -182,11 +185,25 @@ function Overleaf:showComments(project_id)
         progress(_("Getting comments…"))
         -- Page numbers only when that PDF is the one open.
         local open = record and self.ui.document and self.ui.document.file == record.file
-        local list, key = self:loadComments(project_id, open and self.ui.document or nil)
+        local list, key = self:loadComments(project_id, open and self.ui.document or nil, nil,
+            function() self:showComments(project_id) end)
         if not list then return end
         if #list == 0 then
             notify(_("This project has no open comments."))
             return
+        end
+
+        -- Importing may have asked Overleaf about those that are not found.
+        local places = {}
+        for _i, item in ipairs(open and self.ui.annotation.annotations or {}) do
+            if item.overleaf_thread then places[item.overleaf_thread] = item end
+        end
+        for _i, comment in ipairs(list) do
+            local item = not comment.page and places[comment.thread_id]
+            if item then
+                comment.page, comment.rects, comment.approximate = item.page, item.pboxes or {}, item.overleaf_approximate
+            end
+            comment.not_found = open and not comment.page
         end
 
         local items = {}
@@ -207,7 +224,8 @@ function Overleaf:showComments(project_id)
             table.insert(items, {
                 comment = comment,
                 text = first.content:gsub("%s+", " "),
-                mandatory = comment.page and T(_("p. %1"), comment.page) or authorName(first),
+                mandatory = comment.page and T(_("p. %1"), comment.page)
+                    or comment.not_found and _("not found in PDF") or authorName(first),
                 callback = function()
                     self:showThread(project_id, comment, key == "account", menu, removeFromList)
                 end,
@@ -291,6 +309,7 @@ function Overleaf:showImported(project_id, item, edit)
             doc_id = item.overleaf_doc,
             resolved = item.overleaf_resolved,
             approximate = item.overleaf_approximate,
+            rough = item.overleaf_rough,
             edit = own and not item.overleaf_replacement and edit or nil,
         }
     end
@@ -377,6 +396,23 @@ end
 
 function Overleaf:askToResolve(project_id, deleted)
     local count = #deleted
+    local function resolve()
+        self:runOnline(function(progress)
+            progress(_("Resolving…"))
+            local done = self:try(self:accountSession(), "account", _("Could not resolve on Overleaf: %1"), function(session)
+                while deleted[1] do
+                    local ok, err = resolveThread(session, project_id, deleted[1].thread_id, deleted[1].doc_id)
+                    if not ok then return nil, err end
+                    table.remove(deleted, 1)
+                end
+                return true
+            end, { retry = resolve })
+            if done then
+                Trapper:clear()
+                notify(_("Resolved."), 2)
+            end
+        end)
+    end
     if not self:canSend() or not NetworkMgr:isConnected() then
         notify(N_("Removed here only. The comment is still on Overleaf.",
             "Removed here only. The comments are still on Overleaf.", count), 3)
@@ -387,22 +423,7 @@ function Overleaf:askToResolve(project_id, deleted)
             "Removed from this PDF. Resolve the %1 comments on Overleaf too?\n\nThey then disappear from the open comments, for your collaborators too.", count), count),
         ok_text = _("Resolve"),
         cancel_text = _("Only remove here"),
-        ok_callback = function()
-            self:runOnline(function(progress)
-                progress(_("Resolving…"))
-                local done = self:try(self:accountSession(), "account", _("Could not resolve on Overleaf: %1"), function(session)
-                    for _i, comment in ipairs(deleted) do
-                        local ok, err = resolveThread(session, project_id, comment.thread_id, comment.doc_id)
-                        if not ok then return nil, err end
-                    end
-                    return true
-                end)
-                if done then
-                    Trapper:clear()
-                    notify(_("Resolved."), 2)
-                end
-            end)
-        end,
+        ok_callback = resolve,
     })
 end
 
@@ -412,13 +433,19 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
     local thread = comment.thread
     local lines = { "“" .. comment.quoted .. "”", "" }
     for _i, message in ipairs(thread.messages) do
-        table.insert(lines, authorName(message) .. " · " .. os.date("%d %b %Y %H:%M", (message.timestamp or 0) / 1000))
+        table.insert(lines, authorName(message) .. " · " .. when((message.timestamp or 0) / 1000))
         table.insert(lines, message.content)
         table.insert(lines, "")
     end
 
     if comment.approximate then
         table.insert(lines, _("These words were not found in this PDF. The highlight is about where they belong."))
+    end
+    if comment.not_found then
+        table.insert(lines, _("These words were not found in your PDF. They may have been changed or deleted, or be newer than your PDF."))
+    end
+    if comment.rough then
+        table.insert(lines, _("Your passage was not found word for word in the LaTeX source, so on Overleaf this is attached to the nearest text or the whole line."))
     end
     if comment.resolved then
         table.insert(lines, _("This comment was resolved on Overleaf."))

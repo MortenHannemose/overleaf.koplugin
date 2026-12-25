@@ -353,6 +353,10 @@ end
 -- @return { pdf_url, build, clsi_server } or nil + message
 -- @param main_file optional path of a .tex file to build instead of the
 --   project's main file, for this compile only
+function Session:stopCompile(project_id)
+    return self:write("POST", "/project/" .. project_id .. "/compile/stop", { timeout = 10, json = {} })
+end
+
 function Session:compile(project_id, main_file)
     local data, err = self:write("POST", "/project/" .. project_id .. "/compile", {
         timeout = 300,

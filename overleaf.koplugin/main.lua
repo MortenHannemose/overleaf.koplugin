@@ -14,10 +14,12 @@ local filemanagerutil = require("apps/filemanager/filemanagerutil")
 local ffiutil = require("ffi/util")
 local T = ffiutil.template
 local _ = require("gettext")
+local N_ = _.ngettext
 
 local VERSION = require("ol/version")
 local Widgets = require("ol/app/widgets")
 local notify = Widgets.notify
+local when = Widgets.when
 
 local Overleaf = WidgetContainer:extend{
     name = "overleaf",
@@ -46,7 +48,10 @@ function Overleaf:init()
             paintTo = function(_self, bb) self:underlineUnsent(bb) end,
         })
     end
-    UIManager:nextTick(function() self:offerToSendAfterClose() end)
+    UIManager:nextTick(function()
+        self:offerToSendAfterClose()
+        self:autoSend() -- what could not be sent before
+    end)
 end
 
 -- Gestures ---------------------------------------------------------------------
@@ -103,9 +108,10 @@ end
 --             main_file, sync } }; sync is a newer compile used for SyncTeX
 --             once Overleaf has discarded the PDF's own (see hintFinder())
 -- listing:  { { id, name, updated } ... } last project list seen, for offline use
--- prompt:   { project_id, file }          unsent notes left when a PDF was closed
--- ask_on_close: false to turn that reminder off
--- auto_send: true to send notes in the background when saved, if Wi-Fi is on
+-- prompt:   { project_id, file, closed }  unsent notes left when a PDF was closed
+-- sending:  "auto", "ask" or "manual", see sending(); it replaces auto_send
+--             and ask_on_close of version 0.1.1
+-- line_explained: true once the user was told what the line under a note means
 -- auto_comments: true to show Overleaf comments on downloaded PDFs
 -- menu_on_word: false to open the dictionary for a single word, as in other PDFs
 -- update:   { checked, version }          when a new version was last looked for, and the newest
@@ -127,6 +133,7 @@ end
 --   overleaf_build        compile the highlight was made on, set when the PDF
 --                         was replaced while the note was still unsent
 --   overleaf_imported     a collaborator's comment shown from Overleaf
+--   overleaf_rough        true when the note is not on exactly these words on Overleaf
 --   overleaf_approximate  true when only its line's place in the PDF is known
 
 function Overleaf:read(key)
@@ -175,60 +182,78 @@ function Overleaf:addToMainMenu(menu_items)
     }
 end
 
+--- Whether there is anything to list projects from.
+function Overleaf:isConnected()
+    return self:read("account") ~= nil or next(self:read("links") or {}) ~= nil
+end
+
+--- The menu shows what applies to the open PDF. As in KOReader's own menus,
+-- what never applies to it is left out, and what does not apply now is grey.
 function Overleaf:menuItems()
-    local project_id = self:currentProject()
-    local items = {
-        {
+    local project_id, record = self:currentProject()
+    local account = self:read("account")
+    local items = {}
+    if self:isConnected() then
+        table.insert(items, {
             text = _("Projects"),
-            keep_menu_open = false,
             callback = function() self:showProjects() end,
-        },
-    }
-    if project_id then
-        table.insert(items, {
-            text = _("Update this PDF"),
-            callback = function() self:download(project_id) end,
         })
-        if self:read("account") then
-            table.insert(items, {
-                text_func = function()
-                    return T(_("Send notes to Overleaf (%1)"), #self:pendingNotes())
-                end,
-                enabled_func = function() return #self:pendingNotes() > 0 end,
-                callback = function() self:sendNotes(project_id) end,
-            })
-        end
+    else
         table.insert(items, {
-            text_func = function()
-                return T(_("Export notes (%1)"), #self:allNotes())
-            end,
-            enabled_func = function() return #self:allNotes() > 0 end,
-            callback = function() self:exportNotes(project_id) end,
-        })
-        table.insert(items, {
-            text = _("Comments"),
-            separator = true,
-            sub_item_table = {
-                {
-                    text = _("List comments"),
-                    help_text = _("Lists all open comments of the project, including those that could not be added to the PDF. Open one to reply, resolve or turn to its page."),
-                    callback = function() self:showComments(project_id) end,
-                },
-                {
-                    text = _("Import Overleaf comments to PDF"),
-                    help_text = _("Downloads the project's open comments from Overleaf and shows them on this PDF as notes. Tap one to read it."),
-                    callback = function() self:getComments(project_id) end,
-                },
-            },
+            text = _("Connect"),
+            sub_item_table_func = function() return self:connectMenuItems() end,
         })
     end
-    table.insert(items, {
-        text = _("Connect"),
-        sub_item_table_func = function() return self:connectMenuItems() end,
-    })
+    if account and account.ended then
+        table.insert(items, {
+            text = _("Login ended: connect again"),
+            callback = function() self:pair() end,
+        })
+    end
+    if project_id and self:isConnected() then
+        table.insert(items, {
+            text = record.downloaded and T(_("Update PDF (yours: %1)"), when(record.downloaded)) or _("Update PDF"),
+            callback = function() self:download(project_id) end,
+        })
+        self:addSendItem(items, project_id)
+        if self:isCollaborator(project_id) then
+            table.insert(items, {
+                text = _("Comments"),
+                sub_item_table = {
+                    {
+                        text = _("List comments"),
+                        help_text = _("Lists all open comments of the project, including those that are not found in this PDF. Open one to reply, resolve or turn to its page."),
+                        callback = function() self:showComments(project_id) end,
+                    },
+                    {
+                        text = _("Import Overleaf comments to PDF"),
+                        help_text = _("Downloads the project's open comments from Overleaf and shows them on this PDF as notes. Tap one to read it."),
+                        callback = function() self:getComments(project_id) end,
+                    },
+                },
+            })
+        end
+    end
+    if project_id and not self:canComment(project_id) then
+        local count = #self:allNotes()
+        table.insert(items, {
+            text = count > 0 and T(N_("Export 1 note", "Export %1 notes", count), count) or _("Export notes"),
+            help_text = _("Lists your notes with their places in the LaTeX source, to copy or email from your phone or computer."),
+            enabled = count > 0,
+            callback = function() self:exportNotes(project_id) end,
+        })
+    end
+    if project_id and self:isConnected() then
+        table.insert(items, {
+            text = T(_("Main LaTeX file: %1"), self:mainFile(project_id) or _("as on Overleaf")),
+            help_text = _("The file this reader builds. Choosing one here does not change the project on Overleaf."),
+            callback = function() self:chooseMainFile(project_id) end,
+        })
+    end
+    items[#items].separator = true
     table.insert(items, {
         text = _("Settings"),
-        sub_item_table_func = function() return self:settingsMenuItems(project_id) end,
+        sub_item_table_func = function() return self:settingsMenuItems() end,
     })
     if self:availableUpdate() then
         table.insert(items, {
@@ -239,30 +264,66 @@ function Overleaf:menuItems()
     return items
 end
 
---- @param project_id the open PDF's project, if any
-function Overleaf:settingsMenuItems(project_id)
+--- Sending, unless it happens by itself; then only when notes are waiting.
+function Overleaf:addSendItem(items, project_id)
+    local count = #self:pendingNotes()
+    local automatic = self:sending() == "auto"
+    if not self:canComment(project_id) or automatic and count == 0 then return end
+    local text = _("Send notes")
+    if count > 0 then
+        text = T(automatic and N_("Send 1 waiting note", "Send %1 waiting notes", count)
+            or N_("Send 1 note", "Send %1 notes", count), count)
+    end
+    table.insert(items, {
+        text = text,
+        help_text = _("Puts your unsent notes on Overleaf as comments and suggested edits. A line under a highlight means that its note is not sent yet."),
+        enabled = count > 0,
+        callback = function() self:sendNotes(project_id) end,
+    })
+end
+
+local SENDING = {
+    { value = "auto", short = _("automatically"), text = _("Automatically"),
+        help_text = _("Sends each note in the background as soon as you save it, if Wi-Fi is on, so you can keep reading. Asks when you close the PDF and notes are still unsent, for example because Wi-Fi was off. Changing a sent note changes the comment on Overleaf too.") },
+    { value = "ask", short = _("ask me"), text = _("Ask when I close the PDF"),
+        help_text = _("Also asks when Wi-Fi comes on while you read the PDF, once.") },
+    { value = "manual", short = _("only when I choose"), text = _("Only when I choose"),
+        help_text = _("Notes stay on this device until you send them from the Overleaf menu.") },
+}
+
+function Overleaf:sendingMenuItems()
+    local items = {}
+    for _i, choice in ipairs(SENDING) do
+        table.insert(items, {
+            text = choice.text,
+            help_text = choice.help_text,
+            radio = true,
+            checked_func = function() return self:sending() == choice.value end,
+            callback = function()
+                self:save("sending", choice.value)
+                self:autoSend()
+            end,
+        })
+    end
+    return items
+end
+
+function Overleaf:settingsMenuItems()
     local items = {
         {
-            text = _("Send notes automatically"),
-            help_text = _("Sends each note in the background as soon as you save it, if Wi-Fi is on, so you can keep reading. Changing a sent note changes the comment on Overleaf too."),
-            checked_func = function() return self:read("auto_send") == true end,
-            callback = function()
-                self:save("auto_send", not self:read("auto_send"))
+            text_func = function()
+                for _i, choice in ipairs(SENDING) do
+                    if choice.value == self:sending() then return T(_("Send notes: %1"), choice.short) end
+                end
             end,
+            sub_item_table = self:sendingMenuItems(),
         },
         {
-            text = _("Import Overleaf comments when downloading a PDF"),
+            text = _("Import comments with each download"),
             help_text = _("After each download or update, also downloads the project's open comments from Overleaf and shows them on the PDF, like Import Overleaf comments to PDF. This can take a while on large projects; tap the progress message to stop."),
             checked_func = function() return self:read("auto_comments") == true end,
             callback = function()
                 self:save("auto_comments", self:read("auto_comments") ~= true)
-            end,
-        },
-        {
-            text = _("Ask to send notes when closing a PDF"),
-            checked_func = function() return self:read("ask_on_close") ~= false end,
-            callback = function()
-                self:save("ask_on_close", self:read("ask_on_close") == false)
             end,
         },
         {
@@ -272,18 +333,6 @@ function Overleaf:settingsMenuItems(project_id)
             callback = function()
                 self:save("menu_on_word", self:read("menu_on_word") == false)
             end,
-        },
-        {
-            text = _("Look for new versions every week"),
-            help_text = _("Asks GitHub when Wi-Fi is on. A new version is only mentioned in the Overleaf menu, and only installed when you say so."),
-            checked_func = function() return self:read("check_updates") ~= false end,
-            callback = function()
-                self:save("check_updates", self:read("check_updates") == false)
-            end,
-        },
-        {
-            text = T(_("Check for updates (this is version %1)"), VERSION),
-            callback = function() self:checkForUpdate() end,
         },
         {
             text_func = function()
@@ -299,15 +348,27 @@ function Overleaf:settingsMenuItems(project_id)
                 }:chooseDir(self:downloadDir())
             end,
         },
-    }
-    if project_id then
-        table.insert(items, {
-            text_func = function()
-                return T(_("Main LaTeX file: %1"), self:mainFile(project_id) or _("as on Overleaf"))
+        {
+            text = _("Look for new versions every week"),
+            help_text = _("Asks GitHub when Wi-Fi is on. A new version is only mentioned in the Overleaf menu, and only installed when you say so."),
+            checked_func = function() return self:read("check_updates") ~= false end,
+            callback = function()
+                self:save("check_updates", self:read("check_updates") == false)
             end,
-            help_text = _("The file this reader builds. Choosing one here does not change the project on Overleaf."),
-            keep_menu_open = false,
-            callback = function() self:chooseMainFile(project_id) end,
+        },
+        {
+            text = T(_("Check for updates (this is version %1)"), VERSION),
+            callback = function() self:checkForUpdate() end,
+        },
+    }
+    if self:isConnected() then
+        table.insert(items, 1, {
+            text_func = function()
+                local account = self:read("account")
+                return account and T(account.ended and _("Account: %1 (login ended)") or _("Account: %1"),
+                    account.email or _("connected")) or _("Account and sharing links")
+            end,
+            sub_item_table_func = function() return self:connectMenuItems() end,
         })
     end
     return items

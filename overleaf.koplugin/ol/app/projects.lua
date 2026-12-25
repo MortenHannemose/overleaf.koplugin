@@ -23,8 +23,10 @@ local olutil = require("ol/util")
 
 local Widgets = require("ol/app/widgets")
 local commentProgress = Widgets.commentProgress
+local failed = Widgets.failed
 local notify = Widgets.notify
 local showMenu = Widgets.showMenu
+local when = Widgets.when
 
 local Overleaf = {}
 
@@ -46,13 +48,16 @@ function Overleaf:showProjects()
     else
         self:runOnline(function(progress)
             progress(_("Loading projects…"))
-            local projects, ended = self:try(self:accountSession(), "account",
-                _("Could not load the project list: %1"),
-                function(session) return session:listProjects() end, { timeout = 4 })
-            if ended then return end
+            local session = self:accountSession()
+            local projects, err = session:listProjects()
+            self:keepSession(session, "account")
             Trapper:clear()
             if projects then self:save("listing", projects) end
-            self:showProjectMenu()
+            if projects or next(self:read("links") or {}) then self:showProjectMenu() end
+            if not projects then
+                self:reportFailure(session, "account", _("Could not load the project list: %1"), err,
+                    { retry = function() self:showProjects() end })
+            end
         end)
     end
 end
@@ -100,8 +105,8 @@ function Overleaf:projectItems(choose)
         local have_file = record and record.file and lfs.attributes(record.file, "mode") == "file"
         local status = ""
         if have_file then
-            status = self:hasNewerVersion(id, record) and _("changed")
-                or os.date("%d %b", record.downloaded)
+            status = self:hasNewerVersion(id, record) and _("changed on Overleaf")
+                or record.downloaded and T(_("downloaded %1"), when(record.downloaded)) or _("downloaded")
         end
         if via_link then
             status = status .. (status ~= "" and " · " or "") .. _("link")
@@ -112,9 +117,12 @@ function Overleaf:projectItems(choose)
             callback = function() choose(id, name, have_file) end,
         })
     end
+    local links = {}
     for id, link in pairs(self:read("links") or {}) do
-        add(id, link.name, true)
+        table.insert(links, { id = id, name = link.name or id })
     end
+    table.sort(links, function(a, b) return a.name:lower() < b.name:lower() end)
+    for _i, link in ipairs(links) do add(link.id, link.name, true) end
     for _i, project in ipairs(self:read("listing") or {}) do
         add(project.id, project.name)
     end
@@ -178,8 +186,8 @@ function Overleaf:openProject(project_id, name, record)
     end
     local dialog
     dialog = ButtonDialog:new{
-        title = T(_("\"%1\" has changed on Overleaf since your copy from %2."),
-            name, os.date("%d %b %H:%M", record.downloaded)),
+        title = T(_("\"%1\" has changed on Overleaf since you downloaded it (%2)."),
+            name, when(record.downloaded)),
         buttons = {
             { {
                 text = _("Download the latest version"),
@@ -222,10 +230,11 @@ end
 function Overleaf:chooseMainFile(project_id)
     self:runOnline(function(progress)
         progress(_("Loading the project's files…"))
-        local session, key = self:projectSession(project_id)
+        local function retry() self:chooseMainFile(project_id) end
+        local session, key = self:projectSession(project_id, retry)
         if not session then return end
         local channel = self:try(session, key, _("Could not load the project's files: %1"),
-            function() return Realtime:connect(session, project_id) end)
+            function() return Realtime:connect(session, project_id) end, { retry = retry })
         if not channel then return end
         Trapper:clear()
         local root_id, docs = channel:rootDocId(), channel:docs()
@@ -268,7 +277,7 @@ function Overleaf:download(project_id, name, skip_check)
         if #pending > 0 then
             local dialog
             local buttons = {}
-            if self:read("account") then
+            if self:canComment(project_id) then
                 table.insert(buttons, { {
                     text = _("Send them, then update"),
                     callback = function()
@@ -304,12 +313,24 @@ function Overleaf:download(project_id, name, skip_check)
         record = projects[project_id] or {}
         name = name or record.name or project_id
 
-        progress(T(_("Compiling \"%1\" on Overleaf…"), name))
-        local session, key = self:projectSession(project_id)
+        local function retry() self:download(project_id, name, true) end
+        progress(_("Connecting to Overleaf…"))
+        local session, key = self:projectSession(project_id, retry)
         if not session then return end
+        local main_file = self:mainFile(project_id)
+        local stopped
         local compiled = self:try(session, key, _("Could not get the PDF: %1"), function()
-            return session:compile(project_id, self:mainFile(project_id))
-        end)
+            local result, err = self:runStoppable(session, T(_("Compiling \"%1\" on Overleaf…"), name),
+                function(own) return own:compile(project_id, main_file) end)
+            stopped = err == "cancelled"
+            return result, err
+        end, { retry = retry })
+        if stopped then
+            -- Otherwise Overleaf goes on, and refuses to start another compile.
+            progress(_("Stopping…"))
+            session:stopCompile(project_id)
+            Trapper:clear()
+        end
         if not compiled then return end
 
         local file = record.file
@@ -341,7 +362,7 @@ function Overleaf:download(project_id, name, skip_check)
         local ok, err = session:download(compiled.pdf_url, temp, received)
         if not ok then
             Trapper:clear()
-            notify(T(_("Could not download the PDF: %1"), err))
+            failed(T(_("Could not download the PDF: %1"), err), retry)
             return
         end
 
@@ -405,9 +426,13 @@ function Overleaf:download(project_id, name, skip_check)
         end
         if (removed or wanted) and not comments then
             UIManager:scheduleIn(1, function()
-                notify(wanted
-                    and _("The PDF is up to date, but the comments were not fetched. To try again: Comments → Import Overleaf comments to PDF.")
-                    or _("Updated. Notes that are already on Overleaf are not shown on the new PDF. To see them here: Comments → Import Overleaf comments to PDF."), 5)
+                if self.closed then return end
+                if wanted then
+                    failed(_("The PDF is up to date, but the comments from Overleaf were not imported."),
+                        function() self:getComments(project_id) end)
+                else
+                    notify(_("Updated. Notes that are already on Overleaf are not shown on the new PDF. To see them here: Comments → Import Overleaf comments to PDF."), 5)
+                end
             end)
         end
     end)

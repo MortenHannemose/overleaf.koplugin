@@ -91,7 +91,7 @@ Overleaf account, and others on the same network could read it while it is sent 
 <p class="small">The reader then shares the login of this browser. Using Overleaf in either one
 keeps both logged in; without any use, Overleaf ends the login after 5 days. <b>If you log out
 of Overleaf in this browser, the reader is disconnected too.</b> You can remove the cookie from
-the reader under Overleaf &rarr; Connect.</p>
+the reader in its Overleaf menu, under Settings.</p>
 ]]
 
 local LINK = [[

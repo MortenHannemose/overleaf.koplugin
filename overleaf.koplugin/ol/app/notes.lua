@@ -26,8 +26,13 @@ local Feedback = require("ol/feedback")
 local Notes = require("ol/notes")
 
 local Widgets = require("ol/app/widgets")
+local failed = Widgets.failed
+local nameNotes = Widgets.nameNotes
 local notify = Widgets.notify
 local pageWords = Widgets.pageWords
+
+-- How long after closing a PDF the question about unsent notes still makes sense.
+local ASK_WITHIN = 3600
 
 local Overleaf = {}
 
@@ -92,7 +97,8 @@ end
 --- Draws a line under unsent notes on the visible pages, on top of their
 -- normal highlight.
 function Overleaf:underlineUnsent(bb)
-    if not self:currentProject() then return end
+    local project_id = self:currentProject()
+    if not project_id or not self:canComment(project_id) then return end
     local view, document = self.ui.view, self.ui.document
     local pending = self:pendingNotes()
     for _i, page in ipairs(view:getCurrentPageList()) do
@@ -428,8 +434,9 @@ function Overleaf:editSuggestion(highlight, selected, source, reason, item)
         item.overleaf_replacement = replacement
         item.note = suggestionNote(replacement)
         self.ui:handleEvent(Event:new("AnnotationsModified", changed))
-        if self:read("account") and not self:read("auto_send") then
-            notify(_("Saved. It is sent with \"Send notes to Overleaf\"."), 3)
+        -- The first time, explainLine() says it.
+        if self:sending() ~= "auto" and self:read("line_explained") and self:canComment(self:currentProject()) then
+            notify(_("Saved. Send it from the Overleaf menu when you are ready."), 3)
         end
     end
     local first_row = {
@@ -514,8 +521,9 @@ end
 -- @param background run with runInBackground() instead of runOnline()
 function Overleaf:sendNotes(project_id, on_done, background)
     local session = self:accountSession()
-    if not session then
-        notify(_("Sending comments needs your Overleaf account; a sharing link is read-only.\n\nYou can connect your account under Overleaf → Connect, or use Export notes to send them to the authors yourself."))
+    if not session or not self:canComment(project_id) then
+        notify(session and _("You can read this project but not comment on it. Use Export notes to send your notes to the authors yourself.")
+            or _("Sending comments needs your Overleaf account; a sharing link is read-only.\n\nYou can connect your account from the Overleaf menu, or use Export notes to send your notes to the authors yourself."))
         return
     end
     local record = (self:read("projects") or {})[project_id]
@@ -554,12 +562,12 @@ function Overleaf:sendNotes(project_id, on_done, background)
                 end
             end
             return true
-        end, { background = background })
+        end, { background = background, retry = function() self:sendNotes(project_id, on_done) end })
         if not ready then return end
 
         local hintFor = self:hintFinder(session, project_id, record)
         local contextFor, closePdf = self:contextFinder(record.file)
-        local total, sent, as_comment, approximate, failed = #pending, 0, 0, 0, {}
+        local total, sent, as_comment, rough, unsent = #pending, 0, {}, {}, {}
         for index, item in ipairs(pending) do
             progress(T(_("Sending note %1 of %2…"), index, #pending))
             -- In the background the reader can change or delete the note
@@ -576,15 +584,16 @@ function Overleaf:sendNotes(project_id, on_done, background)
                 result, send_err = feedback:replace(item.text, item.overleaf_replacement, hint,
                     ownNote(item), item.overleaf_source, contextFor(item))
                 if result and result.kind == "comment" then
-                    as_comment = as_comment + 1
+                    table.insert(as_comment, item)
                 end
             else
                 result, send_err = feedback:comment(item.text, note, hintFor(item), contextFor(item))
             end
             if result then
                 sent = sent + 1
-                if result.placement and result.placement ~= "exact" then
-                    approximate = approximate + 1
+                if result.placement then
+                    item.overleaf_rough = result.placement ~= "exact" or nil -- said in its thread
+                    if item.overleaf_rough then table.insert(rough, item) end
                 end
                 item.overleaf_sent = os.time()
                 item.overleaf_thread = result.thread
@@ -595,9 +604,7 @@ function Overleaf:sendNotes(project_id, on_done, background)
                 -- Record it at once, so an interrupted run cannot send it twice.
                 notes.save({ item })
             elseif send_err then
-                -- Shorten the passage without cutting a character in half.
-                local excerpt = item.text:sub(1, 40):gsub("[\192-\255][\128-\191]*$", "")
-                table.insert(failed, T("• %1…: %2", excerpt, send_err))
+                table.insert(unsent, { text = item.text, reason = send_err })
             end
         end
         closePdf()
@@ -615,18 +622,26 @@ function Overleaf:sendNotes(project_id, on_done, background)
             UIManager:nextTick(function() on_done(true) end)
             return
         end
+        if background then
+            logger.info("Overleaf: not sent:", nameNotes(unsent))
+            self:notSentNotice()
+            return
+        end
         local lines = { T(N_("Sent %1 of 1 note to Overleaf.", "Sent %1 of %2 notes to Overleaf.", total), sent, total) }
-        if approximate > 0 then
-            table.insert(lines, T(N_("1 could not be matched word for word in the LaTeX source, so it is attached to the nearest matching text or to the whole line.", "%1 could not be matched word for word in the LaTeX source, so they are attached to the nearest matching text or to the whole line.", approximate), approximate))
+        if #rough > 0 then
+            table.insert(lines, _("Not found word for word in the LaTeX source, so attached to the nearest text or the whole line:")
+                .. "\n" .. nameNotes(rough))
         end
-        if as_comment > 0 then
-            table.insert(lines, T(N_("1 suggested edit was left as a comment, because the passage could not be matched exactly, editing is not allowed, or the project has no track changes.", "%1 suggested edits were left as comments, because the passage could not be matched exactly, editing is not allowed, or the project has no track changes.", as_comment), as_comment))
+        if #as_comment > 0 then
+            table.insert(lines, _("Suggested edits left as comments, because the passage was not matched exactly, you may not edit, or the project has no track changes:")
+                .. "\n" .. nameNotes(as_comment))
         end
-        if #failed > 0 then
-            table.insert(lines, _("Not sent (they stay on this device and can be retried):"))
-            table.insert(lines, table.concat(failed, "\n"))
+        if #unsent > 0 then
+            table.insert(lines, _("Not sent; still on this device:") .. "\n" .. nameNotes(unsent))
+            failed(table.concat(lines, "\n\n"), function() self:sendNotes(project_id, on_done) end)
+        else
+            notify(table.concat(lines, "\n\n"))
         end
-        notify(table.concat(lines, "\n\n"))
         if on_done then UIManager:nextTick(function() on_done(all_sent) end) end
     end)
 end
@@ -634,23 +649,29 @@ end
 --- Called when a PDF is closed: remembers unsent notes, to offer sending
 -- them once the next screen is up.
 function Overleaf:onCloseDocument()
-    if self.ui.reloading or self:read("ask_on_close") == false or not self:canSend() then
+    local project_id = self:currentProject()
+    if self.ui.reloading or self:sending() == "manual" or not project_id or not self:canSend(project_id) then
         return
     end
-    local project_id = self:currentProject()
-    if project_id and #self:pendingNotes() > 0 then
-        self:save("prompt", { project_id = project_id, file = self.ui.document.file })
+    if #self:pendingNotes() > 0 then
+        self:save("prompt", { project_id = project_id, file = self.ui.document.file, closed = os.time() })
     end
 end
 
 function Overleaf:offerToSendAfterClose()
     local prompt = self:read("prompt")
     if not prompt then return end
+    -- Not while reading something else: ask later, in the file manager or an
+    -- Overleaf PDF.
+    if self.ui.document and not self:currentProject() then return end
     self.settings:delSetting("prompt")
     self.settings:flush()
     if self.ui.document and self.ui.document.file == prompt.file then
         return -- the same PDF was reopened
     end
+    -- Not when picking up the device days later: the menu of the PDF still
+    -- shows that notes are waiting.
+    if os.time() - (prompt.closed or 0) > ASK_WITHIN then return end
     if lfs.attributes(prompt.file, "mode") ~= "file" then return end
     local count = #Notes.pendingNotes(self:notesOf(prompt.file).annotations)
     if count == 0 then return end
@@ -667,14 +688,15 @@ end
 --- With automatic sending on, sends unsent notes and edits in the
 -- background. Never turns Wi-Fi on.
 function Overleaf:autoSend()
-    if not self:read("auto_send") or self.busy or self.auto_send_paused
-        or not NetworkMgr:isConnected() or not self:canSend() then
+    local project_id = self:currentProject()
+    if self:sending() ~= "auto" or self.busy or self.auto_send_paused or not project_id
+        or not NetworkMgr:isConnected() or not self:canSend(project_id) then
         return
     end
-    local project_id = self:currentProject()
-    if not project_id or #self:pendingNotes() == 0 then return end
+    if #self:pendingNotes() == 0 then return end
     -- Paused until a send gets everything through (an automatic one, or
-    -- Send notes), so a failure is reported once, not after every note.
+    -- Send notes) or Wi-Fi comes on again, so a failure is reported once,
+    -- not after every note.
     self.auto_send_paused = true
     self:sendNotes(project_id, function(all_sent)
         if all_sent then
@@ -702,7 +724,27 @@ function Overleaf:onAnnotationsModified(items)
         end
     end
     -- Start once the note dialog has closed.
-    UIManager:nextTick(function() self:autoSend() end)
+    UIManager:nextTick(function()
+        self:autoSend()
+        if item and (items.index_modified or 0) >= 0 then self:explainLine(item) end
+    end)
+end
+
+--- Says once what the line under a note means, when the first one appears.
+function Overleaf:explainLine(item)
+    local project_id = self:currentProject()
+    if self.busy or not project_id or self:read("line_explained") or not Notes.isPending(item)
+        or not self:canSend(project_id) then
+        return
+    end
+    self:save("line_explained", true)
+    local how = ({
+        auto = _("Notes are sent by themselves when Wi-Fi is on. You are asked about any that are left when you close the PDF."),
+        ask = _("You can send your notes from the Overleaf menu, and are asked when you close the PDF."),
+        manual = _("You can send your notes from the Overleaf menu."),
+    })[self:sending()]
+    notify(_("The line under this highlight means that its note is not on Overleaf yet. It goes away once the note is sent.")
+        .. "\n\n" .. how)
 end
 
 --- When Wi-Fi comes on while reading: sends automatically, or else offers
@@ -713,6 +755,7 @@ function Overleaf:onNetworkConnected()
     UIManager:scheduleIn(3, function()
         if self.closed then return end
         self:renewLogin(function()
+            self.auto_send_paused = false
             self:autoSend()
             -- After renewLogin(), so as not to offer it when the login has ended.
             if not was_busy then self:offerToSendOnConnect() end
@@ -722,9 +765,11 @@ function Overleaf:onNetworkConnected()
 end
 
 function Overleaf:offerToSendOnConnect()
-    if self.busy or self.offered_on_connect or self:read("auto_send") or not self:canSend() then return end
     local project_id = self:currentProject()
-    if not project_id then return end
+    if self.busy or self.offered_on_connect or self:sending() ~= "ask" or not project_id
+        or not self:canSend(project_id) then
+        return
+    end
     local count = #self:pendingNotes()
     if count == 0 then return end
     self.offered_on_connect = true

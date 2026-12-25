@@ -2,6 +2,7 @@
 Small UI helpers for the plugin.
 ]]
 
+local ConfirmBox = require("ui/widget/confirmbox")
 local InfoMessage = require("ui/widget/infomessage")
 local Menu = require("ui/widget/menu")
 local Trapper = require("ui/trapper")
@@ -14,6 +15,57 @@ local Widgets = {}
 
 function Widgets.notify(text, timeout)
     UIManager:show(InfoMessage:new{ text = text, timeout = timeout })
+end
+
+--- Says that something failed.
+-- @param retry optional function() doing it again, offered as Try again
+function Widgets.failed(text, retry)
+    if not retry then return Widgets.notify(text) end
+    UIManager:show(ConfirmBox:new{
+        text = text,
+        icon = "notice-warning",
+        ok_text = _("Try again"),
+        cancel_text = _("Close"),
+        ok_callback = retry,
+    })
+end
+
+--- A time as people say it: "14:32" today, then "yesterday 14:32",
+-- "Mon 14:32" within a week, "12 Dec", and "12 Dec 2025" in other years.
+function Widgets.when(time, now)
+    now = now or os.time()
+    local today = os.date("*t", now)
+    local function midnight(days_ago)
+        return os.time{ year = today.year, month = today.month, day = today.day - days_ago, hour = 0 }
+    end
+    if time >= midnight(6) and time < midnight(-1) then
+        local clock = os.date("%H:%M", time)
+        if time >= midnight(0) then return clock end
+        if time >= midnight(1) then return T(_("yesterday %1"), clock) end
+        return os.date("%a ", time) .. clock
+    end
+    local day = os.date("%d %b", time):gsub("^0", "")
+    if os.date("*t", time).year ~= today.year then day = day .. os.date(" %Y", time) end
+    return day
+end
+
+--- Lines naming some notes by the start of their passage.
+-- @param notes list of { text = , reason = optional }
+function Widgets.nameNotes(notes)
+    local lines = {}
+    for i, note in ipairs(notes) do
+        if i > 5 then
+            table.insert(lines, T(_("• and %1 more"), #notes - 5))
+            break
+        end
+        local text = (note.text or ""):gsub("%s+", " ")
+        if #text > 40 then
+            -- Without cutting a character in half.
+            text = text:sub(1, 40):gsub("[\192-\255][\128-\191]*$", "") .. "…"
+        end
+        table.insert(lines, "• “" .. text .. "”" .. (note.reason and ": " .. note.reason or ""))
+    end
+    return table.concat(lines, "\n")
 end
 
 --- Progress for Comments.load inside runOnline: the one step that can be
