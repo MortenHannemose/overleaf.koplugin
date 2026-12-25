@@ -222,12 +222,12 @@ function Overleaf:menuItems()
                 sub_item_table = {
                     {
                         text = _("List comments"),
-                        help_text = _("Lists all open comments of the project, including those that are not found in this PDF. Open one to reply, resolve or turn to its page."),
+                        help_text = _("All open comments of the project. Tap one to reply, resolve or go to its page."),
                         callback = function() self:showComments(project_id) end,
                     },
                     {
                         text = _("Import Overleaf comments to PDF"),
-                        help_text = _("Downloads the project's open comments from Overleaf and shows them on this PDF as notes. Tap one to read it."),
+                        help_text = _("Shows the open comments from Overleaf on this PDF."),
                         callback = function() self:getComments(project_id) end,
                     },
                 },
@@ -238,7 +238,7 @@ function Overleaf:menuItems()
         local count = #self:allNotes()
         table.insert(items, {
             text = count > 0 and T(N_("Export 1 note", "Export %1 notes", count), count) or _("Export notes"),
-            help_text = _("Lists your notes with their places in the LaTeX source, to copy or email from your phone or computer."),
+            help_text = _("Makes a list of your notes that you can open on your phone or computer, to send to the authors."),
             enabled = count > 0,
             callback = function() self:exportNotes(project_id) end,
         })
@@ -246,7 +246,7 @@ function Overleaf:menuItems()
     if project_id and self:isConnected() then
         table.insert(items, {
             text = T(_("Main LaTeX file: %1"), self:mainFile(project_id) or _("as on Overleaf")),
-            help_text = _("The file this reader builds. Choosing one here does not change the project on Overleaf."),
+            help_text = _("The file to make the PDF from. This does not change the project on Overleaf."),
             callback = function() self:chooseMainFile(project_id) end,
         })
     end
@@ -276,7 +276,7 @@ function Overleaf:addSendItem(items, project_id)
     end
     table.insert(items, {
         text = text,
-        help_text = _("Puts your unsent notes on Overleaf as comments and suggested edits. A line under a highlight means that its note is not sent yet."),
+        help_text = _("Sends your notes to Overleaf as comments and suggested edits. Highlights with a line under them are not sent yet."),
         enabled = count > 0,
         callback = function() self:sendNotes(project_id) end,
     })
@@ -284,9 +284,9 @@ end
 
 local SENDING = {
     { value = "auto", short = _("automatically"), text = _("Automatically"),
-        help_text = _("Sends each note in the background as soon as you save it, if Wi-Fi is on, so you can keep reading. Asks when you close the PDF and notes are still unsent, for example because Wi-Fi was off. Changing a sent note changes the comment on Overleaf too.") },
+        help_text = _("Sends each note when you save it, if Wi-Fi is on. If any are left when you close the PDF, you are asked.") },
     { value = "ask", short = _("ask me"), text = _("Ask when I close the PDF"),
-        help_text = _("Also asks when Wi-Fi comes on while you read the PDF, once.") },
+        help_text = _("Also asks once if Wi-Fi comes on while you are reading.") },
     { value = "manual", short = _("only when I choose"), text = _("Only when I choose"),
         help_text = _("Notes stay on this device until you send them from the Overleaf menu.") },
 }
@@ -320,7 +320,7 @@ function Overleaf:settingsMenuItems()
         },
         {
             text = _("Import comments with each download"),
-            help_text = _("After each download or update, also downloads the project's open comments from Overleaf and shows them on the PDF, like Import Overleaf comments to PDF. This can take a while on large projects; tap the progress message to stop."),
+            help_text = _("Shows the open comments from Overleaf on every PDF you download or update. This can take a while if there are many."),
             checked_func = function() return self:read("auto_comments") == true end,
             callback = function()
                 self:save("auto_comments", self:read("auto_comments") ~= true)
@@ -328,7 +328,7 @@ function Overleaf:settingsMenuItems()
         },
         {
             text = _("Show highlight menu for single words"),
-            help_text = _("In Overleaf PDFs, a long-press on a single word opens the highlight menu, to comment on it or suggest an edit, instead of the dictionary. The dictionary is in that menu."),
+            help_text = _("Lets you comment on a single word in Overleaf PDFs. The dictionary is still in the menu that opens."),
             checked_func = function() return self:read("menu_on_word") ~= false end,
             callback = function()
                 self:save("menu_on_word", self:read("menu_on_word") == false)
@@ -350,7 +350,7 @@ function Overleaf:settingsMenuItems()
         },
         {
             text = _("Look for new versions every week"),
-            help_text = _("Asks GitHub when Wi-Fi is on. A new version is only mentioned in the Overleaf menu, and only installed when you say so."),
+            help_text = _("A new version is shown in the Overleaf menu. It is only installed if you choose to."),
             checked_func = function() return self:read("check_updates") ~= false end,
             callback = function()
                 self:save("check_updates", self:read("check_updates") == false)
@@ -423,11 +423,13 @@ function Overleaf:connectMenuItems()
             text = _("What are the two ways to connect?"),
             keep_menu_open = true,
             callback = function()
-                notify(_([[There are two ways to connect. You can use either or both.
+                notify(_([[Your account: send notes as comments and suggested edits, in all your projects. You need a computer to connect it.
 
-Sharing link: read-only access to one project, without an account. The project owner creates it under Share → link sharing on overleaf.com. You can add it from a computer or phone. To get your notes to the authors, use Export notes.
+Sharing link: read one project. Your notes cannot be sent, but you can export them.
 
-Your account: lets you send notes as comments and suggested edits on all your projects. It needs a computer: the page behind "Connect from a computer or phone" explains the steps. The reader shares the login of that browser: using Overleaf in either one keeps both logged in, for 5 days each time. Logging out in the browser disconnects the reader.]]))
+You can use both.
+
+If you log out of Overleaf in the browser you connected from, this device is logged out too.]]))
             end,
         },
     }) do
