@@ -222,6 +222,26 @@ p=fresh{reply="ok"}; p:showComments("p"); check("marked in the list", last().ite
 last().item_table[1].callback(); check("and in the thread", last().text:find("not found in your PDF",1,true))
 p.ui.annotation.annotations[2]={text="w",page=7,pboxes={{x=1,y=1,w=1,h=1}},overleaf_thread="t1",overleaf_imported=true,overleaf_sent=1}
 p:showComments("p"); check("page of the imported one", last().item_table[1].mandatory=="p. 7"); mods["ol/comments"].locate=locate
+-- The first PDF: how to comment. Opening one starts a new instance of the plugin.
+local reader={}; package.loaded["apps/reader/readerui"]=reader
+local function opens(q) -- like KOReader: the old instance is closed, a new one takes over
+  q.downloadDir=function() return "/x" end; mods.util.makePath=function() end
+  if not q.ui.document then q.notesOf=function() return {annotations={},save=function() end} end end
+  q.openFile=function(s,file) s:onCloseWidget(); s.gone=true; reader.instance={overleaf=setmetatable({settings=s.settings,ui={document={file=file},annotation={annotations={}}}},P)} end
+  q.ui.reloadDocument=function(_,swap) swap(); q:openFile("/x/a.pdf") end end
+local real_rename=os.rename; os.rename=function() return true end
+p=fresh{reply="ok"}; p.ui.document=nil; store.projects={}; opens(p); p:download("p","Paper")
+check("first PDF: how to comment", last().text:find('choose "Add note"',1,true) and last().text:find("are sent to Overleaf",1,true))
+p=fresh{reply="ok"}; p.ui.document=nil; store.projects={}; store.links={p={name="n"}}; opens(p); p.readerSession=function() return p:accountSession(),"account" end; p:download("p","Paper")
+check("first PDF by link: export", last().text:find("Export notes",1,true))
+p=fresh{reply="ok"}; p.ui.document=nil; store.projects={z={file="/x/z.pdf",name="z"}}; opens(p); p:download("p","Paper"); check("later PDFs: nothing", last().kind=="buttons")
+-- Messages after updating the open PDF come from the new instance
+p=fresh{reply="ok"}; p.ui.annotation.annotations={}; store.auto_comments=true; opens(p); local load_=mods["ol/comments"].load; mods["ol/comments"].load=function() return nil end
+p:download("p","n",true); check("says it after the reload", last().text:find("were not imported",1,true)); mods["ol/comments"].load=load_
+local asked_on; reader.instance.overleaf.getComments=function(s) asked_on=s end; last().ok_callback(); check("tries again on the new instance", asked_on==reader.instance.overleaf and p.gone)
+os.rename=real_rename; reader.instance={overleaf={currentProject=function() return "p" end,getComments=function() end}}
+-- The first menu
+p=fresh(); store.account=nil; p.ui.document=nil; check("connect menu, new user: "..names(p:connectMenuItems()), names(p:connectMenuItems())=="Connect from a computer or phone, Type a sharing link or login cookie, What are the two ways to connect?")
 -- Reply and resolve
 local function button(w,text) for _,row in ipairs(w.buttons_table or w.buttons) do for _,b in ipairs(row) do if b.text==text then return b.callback end end end end
 local function thread()

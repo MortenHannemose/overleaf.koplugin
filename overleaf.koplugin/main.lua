@@ -380,11 +380,12 @@ function Overleaf:connectMenuItems()
         for _ in pairs(self:read("links") or {}) do n = n + 1 end
         return n
     end
-    return {
-        {
+    local items = {}
+    if self:read("account") then
+        table.insert(items, {
             text_func = function()
                 local account = self:read("account")
-                if not account then return _("Account: not connected") end
+                if not account then return _("Account: removed") end
                 return T(account.ended and _("Account: %1 (login ended)") or _("Account: %1"),
                     account.email or _("connected"))
             end,
@@ -394,18 +395,22 @@ function Overleaf:connectMenuItems()
                     if touchmenu_instance then touchmenu_instance:updateItems() end
                 end)
             end,
-        },
-        {
+        })
+    end
+    if linkCount() > 0 then
+        table.insert(items, {
             text_func = function() return T(_("Sharing links: %1"), linkCount()) end,
             enabled_func = function() return linkCount() > 0 end,
-            separator = true,
             keep_menu_open = true,
             callback = function(touchmenu_instance)
                 self:showLinks(function()
                     if touchmenu_instance then touchmenu_instance:updateItems() end
                 end)
             end,
-        },
+        })
+    end
+    if #items > 0 then items[#items].separator = true end
+    for _i, item in ipairs({
         {
             text = _("Connect from a computer or phone"),
             callback = function() self:pair() end,
@@ -415,7 +420,7 @@ function Overleaf:connectMenuItems()
             callback = function() self:typeCredential() end,
         },
         {
-            text = _("Help"),
+            text = _("What are the two ways to connect?"),
             keep_menu_open = true,
             callback = function()
                 notify(_([[There are two ways to connect. You can use either or both.
@@ -425,7 +430,10 @@ Sharing link: read-only access to one project, without an account. The project o
 Your account: lets you send notes as comments and suggested edits on all your projects. It needs a computer: the page behind "Connect from a computer or phone" explains the steps. The reader shares the login of that browser: using Overleaf in either one keeps both logged in, for 5 days each time. Logging out in the browser disconnects the reader.]]))
             end,
         },
-    }
+    }) do
+        table.insert(items, item)
+    end
+    return items
 end
 
 return Overleaf

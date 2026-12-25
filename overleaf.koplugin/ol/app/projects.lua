@@ -267,6 +267,24 @@ function Overleaf:chooseMainFile(project_id)
     end)
 end
 
+--- Calls action(plugin) once a project's PDF is on the screen. Opening it
+-- starts a new instance of this plugin, and this one must not be used then.
+local function onceOpen(project_id, action)
+    UIManager:scheduleIn(1, function()
+        local reader = require("apps/reader/readerui").instance
+        local plugin = reader and reader.overleaf
+        if plugin and plugin:currentProject() == project_id then action(plugin) end
+    end)
+end
+
+--- How to give feedback, shown with the first PDF ever downloaded.
+function Overleaf:explainNotes(project_id)
+    notify(_("To comment, select text and choose \"Add note\". To suggest a change, select text and choose \"Suggest edit (Overleaf)\".")
+        .. "\n\n" .. (self:canComment(project_id)
+            and _("Your notes are sent to Overleaf as comments. Highlights without a note are not sent.")
+            or _("You can read this project but not comment on it. Export notes in the Overleaf menu makes a list of your notes to send to the authors.")))
+end
+
 --- Downloads the latest PDF. If the existing copy has unsent notes, first
 -- offers to send them, because a new PDF can move highlights onto the
 -- wrong text.
@@ -409,6 +427,7 @@ function Overleaf:download(project_id, name, skip_check)
         record.clsi_server = compiled.clsi_server
         record.sync = nil -- see hintFinder()
         record.downloaded = os.time()
+        local first = next(projects) == nil
         projects[project_id] = record
         self:save("projects", projects)
         Trapper:clear()
@@ -425,15 +444,16 @@ function Overleaf:download(project_id, name, skip_check)
             self:openFile(file)
         end
         if (removed or wanted) and not comments then
-            UIManager:scheduleIn(1, function()
-                if self.closed then return end
+            onceOpen(project_id, function(plugin)
                 if wanted then
                     failed(_("The PDF is up to date, but the comments from Overleaf were not imported."),
-                        function() self:getComments(project_id) end)
+                        function() plugin:getComments(project_id) end)
                 else
                     notify(_("Updated. Notes that are already on Overleaf are not shown on the new PDF. To see them here: Comments → Import Overleaf comments to PDF."), 5)
                 end
             end)
+        elseif first then
+            onceOpen(project_id, function(plugin) plugin:explainNotes(project_id) end)
         end
     end)
 end
