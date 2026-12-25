@@ -55,6 +55,7 @@ local mods = {
      if reply=="ok" then return {id=1,email="e"} end
      if reply=="renewed" then state.cookie="b"; return {id=1,email="e"} end
      if reply=="expired" then self.expired=true end
+     if reply=="unreachable" then return nil,"network error: timeout" end
      return nil,"failed" end
    function s:listProjects() if reply=="ok" then return {{id="p",name="n",updated="new"}} end; return nil,"err" end
    function s:postMessage() if reply=="ok" then return {} end return nil,"no answer" end
@@ -98,6 +99,8 @@ p:sendNotes("p"); check("send reports login", login())
 shown={}; p:showProjects(); check("projects reports login", login())
 p=fresh{auto=true}; p:onAnnotationsModified({}); check("autosend expired: silent", #shown==0); check("autosend remembered", store.account.ended==true)
 check("not stuck busy", not p.busy)
+reply="unreachable"; local added,why=p:addCredential("x"); check("no answer is not a rejected cookie", not added and why:find("Could not reach",1,true))
+reply="expired"; added,why=p:addCredential("x"); check("rejected cookie", not added and why:find("did not accept",1,true))
 reply="ok"; p:addCredential("x"); check("reconnect clears", p:canSend() and not p.auto_send_paused)
 p=fresh(); p:onNetworkConnected(); reply="ok"; p:onNetworkConnected(); check("recovery offers to send", store.account.ended==nil and #shown==1 and shown[1].text:find("Wi%-Fi is on"))
 p=fresh(); p:onNetworkConnected(); reply="offline"; p:onNetworkConnected(); check("network error keeps state", store.account.ended==true and #shown==0)

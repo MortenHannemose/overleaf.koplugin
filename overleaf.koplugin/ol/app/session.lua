@@ -22,6 +22,9 @@ local Widgets = require("ol/app/widgets")
 local failed = Widgets.failed
 local notify = Widgets.notify
 
+-- Someone is waiting for the page in their browser, see addCredential().
+local CHECK_TIMEOUT = 10
+
 local Overleaf = {}
 
 -- Sessions ---------------------------------------------------------------------
@@ -409,9 +412,13 @@ function Overleaf:addCredential(text)
     if credential.kind == "cookie" then
         local state = { cookie = credential.value }
         local session = Session:new(state)
+        session.timeout = CHECK_TIMEOUT
         local me, err = session:whoAmI()
         if not me then
-            logger.info("Overleaf: cookie rejected:", err)
+            logger.info("Overleaf: could not log in:", err)
+            if err and err:find("^network error") then
+                return false, T(_("Could not reach Overleaf from this device (%1), so the cookie was not checked. Check its Wi-Fi and try again."), err)
+            end
             return false, _("Overleaf did not accept this cookie. It may have expired; log in again and copy a fresh one.")
         end
         state.email = me.email
@@ -422,6 +429,7 @@ function Overleaf:addCredential(text)
     end
 
     local session = self:guestSession()
+    session.timeout = CHECK_TIMEOUT
     local ok, err = session:openSharedProject(credential.project_id, credential.token)
     local name
     if ok then

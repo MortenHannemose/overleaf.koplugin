@@ -33,8 +33,8 @@ function Session:new(state)
     o.base_url = BASE_URL
     o.changed = false -- set when the state table needs saving again
     -- Set later: expired (Overleaf ended the login), connection, reused and
-    -- answered (see keptConnection()), and pause, an optional function called
-    -- before each request.
+    -- answered (see keptConnection()), timeout (seconds, instead of 30), and
+    -- pause, an optional function called before each request.
     return o
 end
 
@@ -221,7 +221,7 @@ function Session:request(method, url, opts)
         end
     end
 
-    local timeout = opts.timeout or 30
+    local timeout = opts.timeout or self.timeout or 30
     if has_socketutil then
         socketutil:set_timeout(timeout, timeout * 2)
     else
