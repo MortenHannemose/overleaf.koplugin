@@ -28,8 +28,8 @@ Overleaf's side can break it.
    computer or phone**, and follow the steps on the page it gives you. For your
    account you need a computer; see [Connecting](#connecting).
 3. Your projects appear. Choose one; Overleaf compiles it and the PDF opens.
-4. Select text and choose **Add note** to comment, or **Suggest edit** to
-   propose a change.
+4. Select text and choose **Add comment**, or **Suggest edit** to propose
+   a change.
 5. Close the PDF. The plugin asks whether to send your notes to Overleaf.
 
 <img src="images/menu.png" width="250" alt="The Overleaf menu: Projects, Update PDF, Send 1 note, Comments, Main LaTeX file and Settings.">
@@ -121,7 +121,8 @@ in your home folder, which you can change in the settings.
 **Update PDF** downloads the latest version, and shows how old yours is.
 Highlights belong to a place on the page and would be on the wrong text in a new
 PDF, so the plugin first offers to send your unsent notes, and the new PDF starts
-without the ones that are on Overleaf. To have all open comments put on every new
+without the ones that are on Overleaf. Highlights without a note are removed too;
+the plugin says so first. To have all open comments put on every new
 PDF, yours included, turn on **Settings → Import comments with each download**.
 
 **Main LaTeX file** chooses which `.tex` file is compiled for this reader, for
@@ -133,8 +134,9 @@ gestures → Links**. This applies to all books.
 
 ## Commenting and suggesting edits
 
-- **Comment:** select text and choose **Add note**. A highlight without a note is
-  not sent.
+- **Comment:** select text and choose **Add comment**. In projects you can
+  only read, it is **Add note**. Overleaf has no highlights without a note, so
+  the **Highlight** button is hidden in these PDFs.
 - **Suggest an edit:** select text, choose **Suggest edit** and change it, or
   save it empty to suggest deleting the text. With Wi-Fi on you edit the LaTeX
   source, so markup and formulas are kept; without it, the text as in the PDF.

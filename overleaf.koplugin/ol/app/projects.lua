@@ -287,11 +287,18 @@ end
 
 --- Downloads the latest PDF. If the existing copy has unsent notes, first
 -- offers to send them, because a new PDF can move highlights onto the
--- wrong text.
+-- wrong text. Highlights without a note are removed, which it says first.
 function Overleaf:download(project_id, name, skip_check)
     local record = (self:read("projects") or {})[project_id]
     if not skip_check and record and record.file and lfs.attributes(record.file, "mode") == "file" then
-        local pending = Notes.pendingNotes(self:notesOf(record.file).annotations)
+        local annotations = self:notesOf(record.file).annotations
+        local pending = Notes.pendingNotes(annotations)
+        local plain = 0
+        for _i, item in ipairs(annotations) do
+            if Notes.isPlainHighlight(item) then plain = plain + 1 end
+        end
+        local about_plain = plain > 0
+            and T(N_("1 highlight without a note will be removed.", "%1 highlights without a note will be removed.", plain), plain)
         if #pending > 0 then
             local dialog
             local buttons = {}
@@ -318,10 +325,18 @@ function Overleaf:download(project_id, name, skip_check)
                 callback = function() UIManager:close(dialog) end,
             } })
             dialog = ButtonDialog:new{
-                title = T(N_("1 note on this PDF has not been sent to Overleaf. In the new version, its highlight may sit on the wrong text.", "%1 notes on this PDF have not been sent to Overleaf. In the new version, their highlights may sit on the wrong text.", #pending), #pending),
+                title = T(N_("1 note on this PDF has not been sent to Overleaf. In the new version, its highlight may sit on the wrong text.", "%1 notes on this PDF have not been sent to Overleaf. In the new version, their highlights may sit on the wrong text.", #pending), #pending)
+                    .. (about_plain and "\n\n" .. about_plain or ""),
                 buttons = buttons,
             }
             UIManager:show(dialog)
+            return
+        elseif about_plain then
+            UIManager:show(ConfirmBox:new{
+                text = _("Update this PDF?") .. "\n\n" .. about_plain,
+                ok_text = _("Update"),
+                ok_callback = function() self:download(project_id, name, true) end,
+            })
             return
         end
     end
@@ -401,7 +416,7 @@ function Overleaf:download(project_id, name, skip_check)
         -- Highlights belong to the old PDF. The new one starts clean, without
         -- anything Overleaf already has, or with the comments just fetched.
         -- Remember which compile the unsent notes were made on.
-        local removed = false
+        local removed = false -- anything that is on Overleaf
         if lfs.attributes(file, "mode") == "file" then
             local notes = self:notesOf(file)
             local to_remove = {}
@@ -410,13 +425,15 @@ function Overleaf:download(project_id, name, skip_check)
                 -- sent; that needs only its thread, not its place.
                 if item.overleaf_sent and not Notes.isPending(item) then
                     table.insert(to_remove, item)
+                    removed = true
+                elseif Notes.isPlainHighlight(item) then
+                    table.insert(to_remove, item)
                 elseif not item.overleaf_build then
                     item.overleaf_build = record.build
                 end
             end
             for _i, item in ipairs(to_remove) do
                 notes.remove(item)
-                removed = true
             end
             notes.save()
         end

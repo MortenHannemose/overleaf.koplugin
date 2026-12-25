@@ -40,6 +40,7 @@ function Overleaf:init()
     self.ui.menu:registerToMainMenu(self)
     if self.ui.highlight then
         self:addHighlightButton()
+        self:adaptHighlightMenu()
         self:addThreadOnTap()
         self:addMenuOnWord()
     end

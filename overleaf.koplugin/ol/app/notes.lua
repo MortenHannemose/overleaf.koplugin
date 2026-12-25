@@ -337,6 +337,85 @@ function Overleaf:addHighlightButton()
     end)
 end
 
+--- Adapts KOReader's highlight menu to Overleaf PDFs. Highlights without a
+-- note cannot be sent, so it does not offer them. Notes have a dialog of
+-- their own, which makes the highlight only once there is text to save.
+function Overleaf:adaptHighlightMenu()
+    local highlight = self.ui.highlight
+    local function change(id, action)
+        local original = highlight:removeFromHighlightDialog(id)
+        if not original then return end
+        highlight:addToHighlightDialog(id, function(...)
+            local button = original(...)
+            action(button)
+            return button
+        end)
+    end
+    change("02_highlight", function(button)
+        button.show_in_highlight_dialog_func = function() return self:currentProject() == nil end
+    end)
+    change("04_add_note", function(button)
+        local project_id = self:currentProject()
+        if not project_id then return end
+        if self:canComment(project_id) then button.text = _("Add comment") end
+        button.callback = function() self:addNote(highlight, button.text) end
+    end)
+end
+
+--- Highlights the selected text, with a note.
+-- @return the new item, or nil
+function Overleaf:saveNote(highlight, note, fields)
+    local index = highlight:saveHighlight(true)
+    highlight:onClose()
+    local item = index and self.ui.annotation.annotations[index]
+    if not item then return end
+    for key, value in pairs(fields or {}) do item[key] = value end
+    item.note = note
+    if highlight.writePdfAnnotation then highlight:writePdfAnnotation("content", item, note) end
+    -- It counts as a note instead of the highlight saved above.
+    self.ui:handleEvent(Event:new("AnnotationsModified", { item, nb_highlights_added = -1, nb_notes_added = 1 }))
+    return item
+end
+
+function Overleaf:addNote(highlight, title)
+    if highlight.highlight_dialog then
+        UIManager:close(highlight.highlight_dialog)
+        highlight.highlight_dialog = nil
+    end
+    local dialog
+    dialog = InputDialog:new{
+        title = title,
+        allow_newline = true,
+        add_scroll_buttons = true,
+        use_available_height = true,
+        buttons = { {
+            {
+                text = _("Cancel"),
+                id = "close",
+                callback = function()
+                    UIManager:close(dialog)
+                    highlight:onClose()
+                end,
+            },
+            {
+                text = _("Save"),
+                is_enter_default = true,
+                callback = function()
+                    local note = dialog:getInputText()
+                    UIManager:close(dialog)
+                    if note:match("%S") then
+                        self:saveNote(highlight, note)
+                    else
+                        highlight:onClose()
+                    end
+                end,
+            },
+        } },
+    }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+
 --- On an Overleaf PDF, makes a long-press on a single word show the highlight
 -- menu, to comment on the word; the menu has the dictionary too. KOReader has
 -- this only as a setting for all documents, so its function is wrapped.
@@ -427,19 +506,14 @@ function Overleaf:editSuggestion(highlight, selected, source, reason, item)
             return
         end
         UIManager:close(dialog)
-        local changed = { item }
-        if not item then
-            local index = highlight:saveHighlight(true)
-            highlight:onClose()
-            item = index and self.ui.annotation.annotations[index]
-            if not item then return end
-            item.overleaf_source = source
-            -- The highlight saved above now counts as a note instead.
-            changed = { item, nb_highlights_added = -1, nb_notes_added = 1 }
+        if item then
+            item.overleaf_replacement = replacement
+            item.note = suggestionNote(replacement)
+            self.ui:handleEvent(Event:new("AnnotationsModified", { item }))
+        elseif not self:saveNote(highlight, suggestionNote(replacement),
+                { overleaf_replacement = replacement, overleaf_source = source }) then
+            return
         end
-        item.overleaf_replacement = replacement
-        item.note = suggestionNote(replacement)
-        self.ui:handleEvent(Event:new("AnnotationsModified", changed))
         -- The first time, explainLine() says it.
         if self:sending() ~= "auto" and self:read("line_explained") and self:canComment(self:currentProject()) then
             notify(_("Saved. Send it from the Overleaf menu when you are ready."), 3)

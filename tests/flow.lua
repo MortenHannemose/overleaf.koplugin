@@ -238,7 +238,18 @@ check("first PDF: how to comment", last().text:find('choose "Add note"',1,true) 
 p=fresh{reply="ok"}; p.ui.document=nil; store.projects={}; store.links={p={name="n"}}; opens(p); p.readerSession=function() return p:accountSession(),"account" end; p:download("p","Paper")
 check("first PDF by link: export", last().text:find("Export notes",1,true))
 p=fresh{reply="ok"}; p.ui.document=nil; store.projects={z={file="/x/z.pdf",name="z"}}; opens(p); p:download("p","Paper"); check("later PDFs: nothing", last().kind=="buttons")
+-- Highlights without a note: named before an update removes them
 local function plain() return {text="t",page=1,drawer="lighten"} end
+p=fresh{reply="ok"}; p.ui.annotation.annotations={plain(),plain(),{page=2}}; p:download("p","n")
+check("plain: asked", last().kind=="confirm" and last().text:find("2 highlights without a note will be removed",1,true))
+local kept={}; p.notesOf=function() return {annotations={plain(),{page=2},{text="t",note="n",drawer="lighten"}},remove=function(i) kept[#kept+1]=i end,save=function() end,add=function() end} end
+check("plain: nothing removed yet", #kept==0); opens(p); last().ok_callback(); check("plain: only that one removed", #kept==1 and not kept[1].note and kept[1].drawer)
+p=fresh{reply="ok"}; table.insert(p.ui.annotation.annotations,plain()); p:download("p","n"); check("plain and unsent: one question", last().kind=="buttons" and last().title:find("1 highlight without a note will be removed",1,true))
+-- Add comment: a highlight only once there is text
+p=fresh(); local made=0; local fake={ onClose=function() end, saveHighlight=function() made=made+1; p.ui.annotation.annotations[2]={text="w"}; return 2 end }
+local function press(label,typed) p:addNote(fake,"Add comment"); local d=last(); d.typed=typed; for _,b in ipairs(d.buttons[1]) do if b.text==label then b.callback() end end end
+press("Save"," \n"); check("empty comment: no highlight", made==0); press("Cancel","x"); check("cancelled: no highlight", made==0)
+press("Save","hi"); check("comment saved", made==1 and p.ui.annotation.annotations[2].note=="hi")
 -- KOReader after 2026.07 has to be told the index to remove
 p=fresh(); local asked; p.ui.bookmark={removeItem=function(_,_item,index) asked=index end}; p.ui.annotation.annotations={plain(),plain()}
 p:notesOf("/x/a.pdf").remove(p.ui.annotation.annotations[2]); check("removes by index", asked==2)

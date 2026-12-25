@@ -21,6 +21,12 @@ function Notes.isPending(item)
     return item.overleaf_sent_note ~= nil and item.note ~= item.overleaf_sent_note
 end
 
+--- Whether it is a highlight without a note, which Overleaf has no use for.
+function Notes.isPlainHighlight(item)
+    return item.drawer and (item.note or "") == "" and not item.overleaf_replacement
+        and not item.overleaf_sent and not item.overleaf_imported and true or false
+end
+
 --- The notes that still have to be sent.
 function Notes.pendingNotes(annotations)
     local pending = {}
