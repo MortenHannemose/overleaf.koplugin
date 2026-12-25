@@ -326,7 +326,7 @@ function Overleaf:download(project_id, name, skip_check)
         end
 
         progress(_("Downloading PDF…"))
-        local temp = file .. ".part"
+        local temp = file:gsub("%.pdf$", "") .. ".new.pdf" -- a name KOReader can open
         local size, shown, last = compiled.size, 0, os.time()
         local function received(bytes)
             -- At most once a second, with a quick e-ink refresh: refreshing
@@ -346,14 +346,23 @@ function Overleaf:download(project_id, name, skip_check)
         end
 
         local comments
-        if self:read("auto_comments") == true then
+        local wanted = self:read("auto_comments") == true
+        if wanted then
             -- Cancelling skips the comments but keeps the new PDF.
-            comments = Comments.load(session, project_id, compiled, nil, commentProgress)
+            comments = Comments.load(session, project_id, commentProgress)
+            local document = comments and require("document/documentregistry"):openDocument(temp)
+            if document then
+                if not self:locateComments(session, project_id, comments, document, compiled) then comments = nil end
+                document:close() -- also tells the registry
+            else
+                comments = nil
+            end
         end
 
-        -- Highlights belong to the old PDF. Drop the ones Overleaf already
-        -- has, and remember which compile the unsent ones were made on.
-        local removed = 0
+        -- Highlights belong to the old PDF. The new one starts clean, without
+        -- anything Overleaf already has, or with the comments just fetched.
+        -- Remember which compile the unsent notes were made on.
+        local removed = false
         if lfs.attributes(file, "mode") == "file" then
             local notes = self:notesOf(file)
             local to_remove = {}
@@ -368,7 +377,7 @@ function Overleaf:download(project_id, name, skip_check)
             end
             for _i, item in ipairs(to_remove) do
                 notes.remove(item)
-                if not item.overleaf_imported then removed = removed + 1 end
+                removed = true
             end
             notes.save()
         end
@@ -385,7 +394,7 @@ function Overleaf:download(project_id, name, skip_check)
 
         local function swap()
             os.rename(temp, file)
-            if comments then self:placeCommentsInFile(file, comments) end
+            if comments then self:placeComments(self:notesOf(file, true), comments) end
         end
         if self.ui.document and self.ui.document.file == file then
             -- The file is open: swap it while the reader is closed.
@@ -394,9 +403,11 @@ function Overleaf:download(project_id, name, skip_check)
             swap()
             self:openFile(file)
         end
-        if removed > 0 then
+        if (removed or wanted) and not comments then
             UIManager:scheduleIn(1, function()
-                notify(T(N_("Updated. Removed 1 highlight that was already sent to Overleaf.", "Updated. Removed %1 highlights that were already sent to Overleaf.", removed), removed), 4)
+                notify(wanted
+                    and _("The PDF is up to date, but the comments were not fetched. To try again: Comments → Import Overleaf comments to PDF.")
+                    or _("Updated. Notes that are already on Overleaf are not shown on the new PDF. To see them here: Comments → Import Overleaf comments to PDF."), 5)
             end)
         end
     end)

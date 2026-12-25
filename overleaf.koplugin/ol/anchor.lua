@@ -136,6 +136,9 @@ for plain, letters in ([[A ÀÁÂÃÄÅĀĂĄ a àáâãäåāăą AE Æ ae æ C
     for letter in letters:gmatch("[\194-\244][\128-\191]+") do PLAIN[letter] = plain end
 end
 for accent in ("¨ ´ ¸ ˆ ˇ ˘ ˙ ˚ ˛ ˜ ˝"):gmatch("%S+") do PLAIN[accent] = "" end
+-- lower() only knows A to Z: Greek and Cyrillic capitals.
+for i = 145, 169 do PLAIN["\206" .. string.char(i)] = i < 160 and "\206" .. string.char(i + 32) or "\207" .. string.char(i - 32) end
+for i = 144, 175 do PLAIN["\208" .. string.char(i)] = i < 160 and "\208" .. string.char(i + 32) or "\209" .. string.char(i - 32) end
 for i = 128, 191 do PLAIN["\204" .. string.char(i)] = "" end -- combining accents
 for i = 128, 175 do PLAIN["\205" .. string.char(i)] = "" end
 
@@ -143,6 +146,9 @@ local function plainLetters(text)
     if not text:find("[\128-\255]") then return text end
     return (text:gsub("[\194-\244][\128-\191]+", PLAIN))
 end
+
+-- Chinese and Japanese have no spaces: each character counts as a word.
+local IDEOGRAPH = "[\227-\233][\128-\191][\128-\191]"
 
 -- Commands that are a letter.
 local LETTERS = { o = "o", O = "O", l = "l", L = "L", i = "i", j = "j", ss = "ss", ae = "ae", AE = "AE",
@@ -183,15 +189,28 @@ for name in ("figure table algorithm wrapfigure wraptable"):gmatch("%S+") do
     FLOATS[name], FLOATS[name .. "*"] = true, true
 end
 
+-- Environments where \, $ and % are only characters.
+local VERBATIM = { verbatim = true, ["verbatim*"] = true, lstlisting = true, minted = true }
+
 local MATH_ENVIRONMENTS = {}
 for name in ("equation align gather multline eqnarray displaymath math alignat flalign"):gmatch("%S+") do
     MATH_ENVIRONMENTS[name], MATH_ENVIRONMENTS[name .. "*"] = true, true
 end
 
+--- The letters and numbers in a formula, as a set.
+local function mathWords(formula)
+    local has = {}
+    formula = formula:gsub("\\label%s*%b{}", " "):gsub("\\%a+%*?", " ")
+    for word in formula:gmatch("%a+") do has[word:lower()] = true end
+    for number in formula:gmatch("%d+") do has[number] = true end
+    return has
+end
+
 --- Splits LaTeX source into what the PDF shows: { text, first, last }, with
 -- the byte range of each. Words are lowercase. What cannot be known from the
 -- source has no text but a `wild` kind: "ref" for a citation or reference,
--- "math" for a formula, "macro" for a command without arguments.
+-- "mark" for a footnote's, "math" for a formula, whose letters and numbers it
+-- `has`, "macro" for a command without arguments.
 -- `glued` is set when no space separates a word from the one before. Nothing
 -- can match across a token with `barrier`, which starts a footnote's text.
 -- `skips` lists tokens: all from there up to this one may not be shown here
@@ -210,6 +229,7 @@ function sourceTokens(source, macros)
     local n, i = #source, 1
     local glued = false
     local function add(token)
+        if token.wild == "math" then token.has = mathWords(source:sub(token.first, token.last)) end
         list[#list + 1] = token
         i = token.last + 1
     end
@@ -253,6 +273,20 @@ function sourceTokens(source, macros)
         if source:find("^{}", after) then return LETTERS[name], after + 2, after + 1 end
         return LETTERS[name], source:match("^[ \t]*\n?[ \t]*()", after), after - 1
     end
+    --- Adds the words from here up to `stop` as they are, as in \verb.
+    local function addLiteral(stop)
+        while i <= stop do
+            local word = source:match("^%d+", i) or source:match("^" .. IDEOGRAPH, i)
+                or source:match("^[%a\128-\255]+", i)
+            if word then
+                word = word:sub(1, (word:find(IDEOGRAPH, 2) or 0) - 1)
+                add{ text = plainLetters(word):lower(), first = i, last = i + #word - 1, glued = glued }
+            else
+                i = i + 1
+            end
+            glued = word ~= nil
+        end
+    end
     --- Adds the word that starts here, if one does.
     local function addWord()
         local plain, following = source:match("^(%a+)()", i)
@@ -282,6 +316,10 @@ function sourceTokens(source, macros)
             end
         end
         if not last then return false end
+        if text:find(IDEOGRAPH) then
+            addLiteral(last)
+            return true
+        end
         add{ text = plainLetters(text):lower(), first = i, last = last, glued = glued }
         i, glued = at, true
         return true
@@ -294,7 +332,7 @@ function sourceTokens(source, macros)
             shown = sourceTokens(macros[name], others)
         end
         for _, token in ipairs(shown) do
-            list[#list + 1] = { text = token.text, wild = token.wild, first = first, last = last }
+            list[#list + 1] = { text = token.text, wild = token.wild, has = token.has, first = first, last = last }
         end
         if #shown == 0 then list[#list + 1] = { wild = "macro", first = first, last = last } end
         i, glued = last + 1, false
@@ -312,7 +350,7 @@ function sourceTokens(source, macros)
             end
             notes[#notes + 1] = token
         end
-        add{ wild = "ref", first = first, last = stop }
+        add{ wild = "mark", first = first, last = stop }
         glued = false
     end
     local function skipArguments(at)
@@ -356,6 +394,16 @@ function sourceTokens(source, macros)
                 elseif name == "iffalse" then
                     i = source:match("\\fi%f[%A]()", after) or after
                     i = math.min(i, source:match("\\else%f[%A]()", after) or i)
+                elseif name == "verb" or (name == "lstinline" and source:find("^[^%a%s%[]", after)) then
+                    local mark = source:sub(after, after)
+                    local stop = source:find(mark == "{" and "}" or mark, after + 1, true)
+                    i, glued = after + 1, false
+                    if stop then addLiteral(stop - 1) end
+                elseif name == "begin" and VERBATIM[source:match("^{([^}]*)}", after) or ""] then
+                    local environment = source:match("^{([^}]*)}", after)
+                    local stop = source:find("\\end{" .. environment .. "}", after, true)
+                    i, glued = skipArguments(after), false
+                    if stop then addLiteral(stop - 1) end
                 elseif name == "begin" and source:find("^{comment}", after) then
                     i = source:match("\\end{comment}()", after) or after
                 elseif name == "begin" and FLOATS[source:match("^{([^}]*)}", after) or ""] then
@@ -386,7 +434,8 @@ function sourceTokens(source, macros)
                 elseif source:find("^%s*[{%[]", after) then
                     -- \emph{...}: its argument is shown, but a \note{...} may not be.
                     groups[#groups + 1] = { from = #list + 1, stop = skipArguments(after) - 1 }
-                    i = after
+                    -- Not \section[short]{...}, which is for the table of contents.
+                    i = name ~= "item" and source:match("^%b[]%s*(){", after) or after
                 else
                     addMacro(name, i, after - 1)
                 end
@@ -419,13 +468,39 @@ function sourceTokens(source, macros)
     return list
 end
 
-local tokensOf = rememberLast(function(source) return sourceTokens(source) end)
+local tokensOf = rememberLast(function(source)
+    local tokens = sourceTokens(source)
+    -- Captions, to tell where one ends: a figure is not between the same words
+    -- in the PDF as in the source.
+    local captions = {}
+    for after in source:gmatch("\\%a*caption%*?()%s*[{%[]") do
+        local open = source:match("^%s*%b[]%s*()", after) or after
+        local first, last = source:find("^%s*%b{}", open)
+        if first then captions[#captions + 1] = { first = first, last = last } end
+    end
+    local k = 1
+    for _, token in ipairs(tokens) do
+        if token.first then
+            while captions[k] and captions[k].last < token.first do k = k + 1 end
+            if captions[k] and token.first >= captions[k].first then token.caption = k end
+        end
+        if token.wild and token.wild ~= "macro" then
+            -- What follows tells where it ends in the PDF: \ref{x}. or $a.$
+            local inside = token.wild == "math" and source:sub(token.first, token.last):match("([.:])%s*%$+$") or ""
+            local ending = inside .. source:match("^[%)%]}.:]*", token.last + 1):gsub("}", "")
+            if ending ~= "" then token.ending = ending end
+        end
+    end
+    return tokens
+end)
 
 --- Appends the lowercase words of text from the PDF to `list`.
 local function addWords(list, text)
     -- Quotes, dashes, minus and the like are not words.
     text = text:gsub("\226\128[\128-\191]", " "):gsub("\226\136\146", " ")
-    text = plainLetters(text)
+    -- Arrows and the like (U+2100 to U+2BFF) stick to the word beside them.
+    text = text:gsub("\226[\132-\175][\128-\191]", " %0 ")
+    text = plainLetters(text):gsub(IDEOGRAPH, " %0 ")
     -- Digits are apart from letters, as a footnote's mark sticks to the word.
     text = text:gsub("(%d)([%a\128-\255])", "%1 %2"):gsub("([%a\128-\255])(%d)", "%1 %2")
     for word in text:gmatch("[%w\128-\255]+") do
@@ -438,19 +513,37 @@ local GAP = -1.2       -- a word that only one side has
 local MISMATCH = -2    -- two different words
 local SKIP_GROUP = -1  -- words of the source that may not be shown, see `skips`
 local INSERT = -5      -- any number of words in the middle of the selection: a figure
+local CONTEXT = 10       -- words around a passage of the source, see Anchor.passage()
+local LEAST_AROUND = 0.5 -- how much of the words around a passage has to fit
 local INSERT_FROM = math.floor(INSERT / -GAP) - 1
-local SKIP_WILD = { ref = -0.5, math = -0.5, macro = 0 } -- something unknown that shows nothing
+local SKIP_WILD = { ref = -0.5, mark = -0.5, math = -0.5, macro = 0 } -- something unknown that shows nothing
 
 local function matchScore(word)
     return 1 + math.min(#word, 6) / 6
 end
 
---- What a word of the PDF scores as (part of) something unknown.
-local function wildScore(kind, word, is_first)
-    if kind == "macro" then return is_first and -0.2 or -0.7 end
-    if word:find("^%d+%a?$") then return is_first and 0.7 or 0.1 end
-    if kind == "math" then return #word <= 3 and (is_first and 0.4 or 0) or -0.4 end
-    return is_first and 0.2 or -0.2 -- "Section", or a name in a citation
+-- What a word of the PDF scores as the first and as a later word of something
+-- unknown. ("Section", or a name in a citation, is a long word.)
+local WILD_SCORE = {
+    ref = { number = { 0.7, 0.1 }, short = { 0.2, -0.2 }, long = { 0.2, -0.2 } },
+    mark = { number = { 0.7, -math.huge }, short = { 0.2, -math.huge }, long = { 0.2, -math.huge } },
+    math = { number = { 0.3, -0.1 }, short = { 0.4, 0 }, long = { -0.4, -0.4 }, own = { 0.7, 0.15 } },
+    macro = { number = { -0.2, -0.7 }, short = { -0.2, -0.7 }, long = { -0.2, -0.7 } },
+}
+local ENDING = 2.5 -- for ending with the same punctuation; more than two GAPs, as in "5.1"
+
+local function kindOf(word)
+    if word:find("^%d") then return "number" end
+    local _, letters = word:gsub("[^\128-\191]", "")
+    return letters <= 3 and "short" or "long"
+end
+
+--- Whether a word of the PDF is where something unknown ends, by the
+-- punctuation after it in the source.
+local function isEnding(ending, page_word)
+    if page_word:sub(-#ending) ~= ending then return false end
+    -- "5.2." or "C.", but not "al."
+    return ending ~= "." or page_word:find("[%d%)%]]%.$") ~= nil or page_word:find("^%a%.$") ~= nil
 end
 
 --- The best place to go on from after words left out in the middle, see INSERT.
@@ -474,9 +567,9 @@ end
 --   overlapping
 local function align(tokens, wanted, a, b)
     local m = #wanted
-    local scores, pairs_of = {}, {}
+    local scores, pairs_of, kinds = {}, {}, {}
     for i = 1, m do
-        scores[i] = matchScore(wanted[i])
+        scores[i], kinds[i] = matchScore(wanted[i]), kindOf(wanted[i])
         pairs_of[i] = i > 1 and wanted[i - 1] .. wanted[i] or false -- "signifi- cant"
     end
     -- For each number i of words used: best score, and the first and last
@@ -508,6 +601,7 @@ local function align(tokens, wanted, a, b)
             for i = 0, m do copy.s[i], copy.first[i], copy.last[i] = ps[i], pfirst[i], plast[i] end
             saved[token] = copy
         end
+        local wild_score, has = wild and WILD_SCORE[wild], token.has
         local run, run_first, run_last = -math.huge, 0, 0 -- inside a wild token
         for i = 1, m do
             -- Leave out this token, or this word.
@@ -515,8 +609,8 @@ local function align(tokens, wanted, a, b)
             if s[i - 1] + GAP > best then best, f, l = s[i - 1] + GAP, first[i - 1], last[i - 1] end
             local selected = i >= a and i <= b
             if wild then
-                local more = run + wildScore(wild, wanted[i], false)
-                local start = ps[i - 1] + wildScore(wild, wanted[i], true)
+                local score = wild_score[has and has[wanted[i]] and "own" or kinds[i]]
+                local more, start = run + score[2], ps[i - 1] + score[1]
                 if start >= more then
                     run, run_first, run_last = start, pfirst[i - 1], plast[i - 1]
                 else
@@ -675,6 +769,295 @@ function Anchor.find(source, selection, hint_line, context)
     -- One of several citations, say: no guessing.
     if not exact and ambiguous then return nil end
     return { first = best.first, last = best.last, exact = exact, unique = unique, ambiguous = ambiguous }
+end
+
+--- A passage of the source with the words around it, to find in the PDF with
+-- findPassage().
+-- @return { tokens = , a = , b = the part of the tokens that is the passage },
+--   or nil when it has no words
+function Anchor.passage(source, first, last)
+    local tokens = tokensOf(source)
+    -- The text of footnotes comes after the rest, each behind a barrier. A
+    -- passage inside one is there; the text around it only has its mark.
+    local a, b
+    for i, token in ipairs(tokens) do
+        if token.barrier then
+            if a then break end
+        elseif token.last >= first and token.first <= last
+            and not (token.wild == "mark" and token.first < first and token.last > last) then
+            a, b = a or i, i
+        end
+    end
+    if not a then return nil end
+
+    -- Takes the words on each side, but no figures and long notes: they may
+    -- be elsewhere in the PDF, or not at all.
+    local index, group_end = {}, {}
+    for i, token in ipairs(tokens) do index[token] = i end
+    for i, token in ipairs(tokens) do
+        for _, start in ipairs(token.skips or {}) do
+            if i - index[start] > 8 then group_end[index[start]] = i end
+        end
+    end
+    local group_start = {}
+    for start, stop in pairs(group_end) do
+        group_start[stop] = math.min(start, group_start[stop] or start)
+    end
+    local taken = {}
+    for i = a, b do taken[#taken + 1] = i end
+    local caption = tokens[a].caption
+    local function take(i, step, jumps)
+        local count = 0
+        while tokens[i] and not tokens[i].barrier and count < CONTEXT
+            and (not caption or tokens[i].caption == caption) do
+            if jumps[i] then
+                i = jumps[i]
+            else
+                table.insert(taken, step > 0 and #taken + 1 or 1, i)
+                if tokens[i].text then count = count + 1 end
+            end
+            i = i + step
+        end
+    end
+    take(a - 1, -1, group_start)
+    local before = #taken - (b - a + 1)
+    take(b + 1, 1, group_end)
+
+    local passage = { tokens = {}, a = before + 1, b = before + b - a + 1 }
+    local position = {}
+    for k, i in ipairs(taken) do
+        local token = tokens[i]
+        position[token] = k
+        local copy = { text = token.text, wild = token.wild, has = token.has, ending = token.ending,
+            glued = token.glued and taken[k - 1] == i - 1 }
+        for _, start in ipairs(token.skips or {}) do
+            if position[start] then
+                copy.skips = copy.skips or {}
+                table.insert(copy.skips, position[start])
+                passage.tokens[position[start]].skipped_from = true
+            end
+        end
+        passage.tokens[k] = copy
+    end
+    return passage
+end
+
+--- The words of a PDF page as findPassage() needs them.
+-- @param page_words list of { word, x0, y0, x1, y1 } in reading order
+-- @return list of { text, index = in page_words, kind = see WILD_SCORE, raw =
+--   the word itself, on the last part of it, split = whether it may go on in
+--   the next one }, with `set`, the words that are on it
+function Anchor.wordsOf(page_words)
+    local list, texts = {}, {}
+    for index, page_word in ipairs(page_words) do
+        local before = #texts
+        addWords(texts, cleanSelection(page_word.word))
+        for i = before + 1, #texts do list[i] = { text = texts[i], index = index, kind = kindOf(texts[i]) } end
+        if #texts > before then
+            list[#texts].raw = page_word.word
+            list[#texts].split = page_word.word:find("%-$") ~= nil
+        end
+    end
+    list.set = {}
+    for i, word in ipairs(list) do
+        list.set[word.text] = true
+        if word.split and list[i + 1] then list.set[word.text .. list[i + 1].text] = true end
+    end
+    return list
+end
+
+--- Finds a passage of the source on a page of the PDF: align() the other way
+-- around. The whole passage has to be there, except for what the PDF may not
+-- show; the words around it count as far as they fit.
+-- @param words, following what wordsOf() returned for the page and, if there
+--   is one, the next page, where the passage may go on
+-- @return list of { first, last (indexes in page_words), score } above the
+--   least score that means something, best first, not overlapping; and the best
+--   score when nothing on the page is taken for the passage
+local function placesOn(passage, words, following)
+    local tokens, a, b = passage.tokens, passage.a, passage.b
+    local on_page = #words
+    local n = on_page + math.min(following and #following or 0, #tokens + 10)
+    local text, split, raw, kinds = {}, {}, {}, {}
+    for j = 1, n do
+        local word = j <= on_page and words[j] or following[j - on_page]
+        text[j], split[j], raw[j], kinds[j] = word.text, word.split, word.raw, word.kind
+    end
+    -- Half of the passage and some of the words around it, or it may be a
+    -- similar phrase, when this PDF does not have the passage.
+    local least, around = 0, 0
+    for i, token in ipairs(tokens) do
+        if token.text and i >= a and i <= b then
+            least = least + matchScore(token.text) / 2
+        elseif token.text then
+            around = around + matchScore(token.text)
+        end
+    end
+    least = math.max(least + LEAST_AROUND * around, 3.5) -- two words or more
+
+    -- For each number j of words passed: best score, and the first and last
+    -- word matched with the passage (0: none yet).
+    local function newRow() return { s = {}, first = {}, last = {} } end
+    local before, previous, row = newRow(), newRow(), newRow()
+    for j = 0, n do
+        previous.s[j], previous.first[j], previous.last[j] = 0, 0, 0
+        before.s[j], before.first[j], before.last[j] = -math.huge, 0, 0
+    end
+    local saved, found, absent = {}, {}, 0
+    for i, token in ipairs(tokens) do
+        local s, first, last = row.s, row.first, row.last
+        local ps, pfirst, plast = previous.s, previous.first, previous.last
+        if token.skipped_from then
+            local copy = newRow()
+            for j = 0, n do copy.s[j], copy.first[j], copy.last[j] = ps[j], pfirst[j], plast[j] end
+            saved[i] = copy
+        end
+        local wild, want, ending = token.wild, token.text, token.ending
+        local score = want and matchScore(want)
+        local joined = token.glued and tokens[i - 1].text and tokens[i - 1].text .. want
+        local inside = i >= a and i <= b
+        local missing = wild and SKIP_WILD[wild] or GAP
+        local wild_score, has = wild and WILD_SCORE[wild], token.has
+        local run, run_first, run_last = -math.huge, 0, 0 -- inside a wild token
+        -- A figure, or the end of the page, may come in between; rather
+        -- before or after the passage than in the middle of it.
+        local other, other_at = -math.huge, 0
+        local insert = (i == a or i > b) and INSERT or INSERT - 1
+        for j = 0, n do
+            -- Leave out this token, or this word.
+            local best, f, l = ps[j] + missing, pfirst[j], plast[j]
+            if j > 0 then
+                if s[j - 1] + GAP > best then best, f, l = s[j - 1] + GAP, first[j - 1], last[j - 1] end
+                local from, from_first, from_last, start = -math.huge, 0, 0, j
+                if i >= a and ps[j - 1] > other then
+                    other, other_at = ps[j - 1], j - 1
+                end
+                if wild then
+                    -- (Without the -0.11 it would go on through a table of numbers.)
+                    local word_score = wild_score[has and has[text[j]] and "own" or kinds[j]]
+                    local more = run + word_score[2] - 0.11
+                    local new = ps[j - 1] + word_score[1]
+                    if i == a and other + insert > ps[j - 1] then
+                        new = new - ps[j - 1] + other + insert
+                    end
+                    if new >= more then
+                        run, run_first, run_last = new, pfirst[j - 1], plast[j - 1]
+                    else
+                        run = more
+                    end
+                    if inside then
+                        if run_first == 0 then run_first = j end
+                        run_last = j
+                    end
+                    from, from_first, from_last = run, run_first, run_last
+                    if ending and raw[j] and isEnding(ending, raw[j]) then from = from + ENDING end
+                else
+                    if text[j] == want then
+                        from, from_first, from_last = ps[j - 1] + score, pfirst[j - 1], plast[j - 1]
+                        if other + insert + score > from then
+                            from, from_first, from_last = other + insert + score, pfirst[other_at], plast[other_at]
+                        end
+                    else
+                        from, from_first, from_last = ps[j - 1] + MISMATCH, pfirst[j - 1], plast[j - 1]
+                        if j > 1 and split[j - 1] and text[j - 1] .. text[j] == want and ps[j - 2] + score > from then
+                            from, from_first, from_last = ps[j - 2] + score, pfirst[j - 2], plast[j - 2]
+                            start = j - 1
+                        end
+                    end
+                    if joined == text[j] and before.s[j - 1] + score > from then
+                        from, from_first, from_last = before.s[j - 1] + score, before.first[j - 1], before.last[j - 1]
+                    end
+                    if inside or (joined == text[j] and i - 1 == b) then
+                        if from_first == 0 then from_first = start end
+                        from_last = j
+                    end
+                end
+                if from >= best then best, f, l = from, from_first, from_last end
+            end
+            if i < a and best < 0 then best, f, l = 0, 0, 0 end -- leaves out the words before
+            s[j], first[j], last[j] = best, f, l
+        end
+        for _, start in ipairs(token.skips or {}) do
+            local copy = saved[start]
+            for j = 0, n do
+                if copy.s[j] + SKIP_GROUP > s[j] then
+                    s[j], first[j], last[j] = copy.s[j] + SKIP_GROUP, copy.first[j], copy.last[j]
+                end
+            end
+        end
+        if i >= b then -- leaves out the words after this one
+            for j = 1, n do
+                if first[j] == 0 then
+                    absent = math.max(absent, s[j])
+                elseif s[j] >= least and first[j] <= on_page then
+                    found[#found + 1] = { first = first[j], last = math.min(last[j], on_page), score = s[j] }
+                end
+            end
+        end
+        before, previous, row = previous, row, before
+    end
+    table.sort(found, function(x, y)
+        if x.score ~= y.score then return x.score > y.score end
+        if x.first ~= y.first then return x.first < y.first end
+        return x.last < y.last
+    end)
+    local kept = {}
+    for _, candidate in ipairs(found) do
+        local free = true
+        for _, other in ipairs(kept) do
+            if candidate.first <= other.to and candidate.last >= other.from then free = false break end
+        end
+        if free then
+            kept[#kept + 1] = { from = candidate.first, to = candidate.last, score = candidate.score,
+                first = words[candidate.first].index, last = words[candidate.last].index }
+        end
+    end
+    return kept, absent
+end
+
+--- Finds a passage of the source in the PDF.
+-- @param passage what passage() returned
+-- @param count number of pages
+-- @param wordsOn function(page) returning what wordsOf() did for it
+-- @return page, index of its first and last word there; nil unless there is
+--   one clear place
+function Anchor.findPassage(passage, count, wordsOn)
+    -- What a page can score at most, to try the likely ones first and stop when
+    -- the others cannot come near.
+    local pages = {}
+    for page = 1, count do
+        local set, next_set = wordsOn(page).set, page < count and wordsOn(page + 1).set or {}
+        local most = 0
+        for _, token in ipairs(passage.tokens) do
+            if token.wild then
+                most = most + 0.7 + (token.ending and ENDING or 0)
+            elseif set[token.text] or next_set[token.text] then
+                most = most + matchScore(token.text)
+            end
+        end
+        pages[page] = { page = page, most = most }
+    end
+    table.sort(pages, function(x, y)
+        if x.most ~= y.most then return x.most > y.most end
+        return x.page < y.page
+    end)
+    local best, best_page, second, absent = nil, nil, 0, 0
+    for _, candidate in ipairs(pages) do
+        if best and candidate.most <= best.score - 1 then break end
+        local page = candidate.page
+        local places, without = placesOn(passage, wordsOn(page), page < count and wordsOn(page + 1) or nil)
+        absent = math.max(absent, without)
+        for _, place in ipairs(places) do
+            if not best or place.score > best.score then
+                best, best_page, second = place, page, best and best.score or 0
+            else
+                second = math.max(second, place.score)
+            end
+        end
+    end
+    -- Two places that are about as good: which one?
+    if not best or second > best.score - 1 or absent > best.score then return nil end
+    return best_page, best.first, best.last
 end
 
 --- The words around a highlight, for find().

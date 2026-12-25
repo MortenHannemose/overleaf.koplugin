@@ -53,7 +53,9 @@ function Overleaf:notesOf(file, closed)
                 self.ui.annotation:addItem(item)
             end,
             remove = function(item)
+                self.removing = true -- not by the user, see onAnnotationsModified()
                 self.ui.bookmark:removeItem(item)
+                self.removing = false
             end,
         }
     end
@@ -684,12 +686,19 @@ end
 
 --- A note was added, changed or deleted.
 function Overleaf:onAnnotationsModified(items)
-    for _i, item in ipairs(items or {}) do
-        if item.overleaf_sent and item.overleaf_thread and item.overleaf_sent_note == nil
-            and not item.overleaf_replacement and not item.overleaf_imported then
+    items = items or {}
+    local item = items[1]
+    if item and not self.removing then
+        local removed = (items.index_modified or 0) < 0
+        local note_removed = not removed and items.nb_notes_added == -1 and not item.note
+        if removed or note_removed then self:onNoteDeleted(item, note_removed) end
+    end
+    for _i, changed in ipairs(items) do
+        if changed.overleaf_sent and changed.overleaf_thread and changed.overleaf_sent_note == nil
+            and not changed.overleaf_replacement and not changed.overleaf_imported then
             -- Sent by an older version, which did not keep the sent text:
             -- compare with Overleaf when sending (see editComment()).
-            item.overleaf_sent_note = ""
+            changed.overleaf_sent_note = ""
         end
     end
     -- Start once the note dialog has closed.

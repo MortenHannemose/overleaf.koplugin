@@ -1,10 +1,11 @@
 --[[--
-Collects a project's open comments, with where each one sits in the source
-and, when a compile is given, in the PDF.
+Collects a project's open comments, with where each one sits in the source,
+and finds them in the PDF.
 
 No dependency on KOReader's UI.
 ]]
 
+local Anchor = require("ol/anchor")
 local Realtime = require("ol/realtime")
 local util = require("ol/util")
 
@@ -22,14 +23,11 @@ local function lineAndColumn(text, offset)
 end
 Comments._lineAndColumn = lineAndColumn
 
---- @param compiled optional { build, clsi_server } of the PDF on the device
--- @param recompile optional function returning a fresh `compiled`, used once
---   if Overleaf no longer has the given compile
--- @param progress optional function(kind, step, total) called before each
---   request, with kind "file" or "comment"; returning false cancels
--- @return list of { thread_id, doc_id, file, line, quoted, thread, page, rects },
---   sorted by position in the PDF (or in the source), or nil + message
-function Comments.load(session, project_id, compiled, recompile, progress)
+--- @param progress optional function(kind, step, total) called before each
+--   file is read, with kind "file"; returning false cancels
+-- @return list of { thread_id, doc_id, file, line, quoted, thread, passage },
+--   sorted by position in the source, or nil + message
+function Comments.load(session, project_id, progress)
     progress = progress or function() return true end
     local threads, err = session:threads(project_id)
     if not threads then return nil, err end
@@ -74,6 +72,8 @@ function Comments.load(session, project_id, compiled, recompile, progress)
             local thread = op.t and threads[op.t]
             if thread and not thread.resolved and thread.messages and thread.messages[1] then
                 local line, column = lineAndColumn(joined.text, op.p or 0)
+                local quoted = util.decodeByteString(op.c or "")
+                local first = util.skipUtf16(joined.text, 1, op.p or 0)
                 list[#list + 1] = {
                     thread_id = op.t,
                     doc_id = doc.id,
@@ -82,7 +82,8 @@ function Comments.load(session, project_id, compiled, recompile, progress)
                     line = line,
                     column = column,
                     offset = op.p or 0,
-                    quoted = util.decodeByteString(op.c or ""),
+                    quoted = quoted,
+                    passage = Anchor.passage(joined.text, first, first + #quoted - 1),
                     thread = thread,
                 }
             end
@@ -90,28 +91,12 @@ function Comments.load(session, project_id, compiled, recompile, progress)
     end
     channel:close()
 
-    if compiled then
-        for index, item in ipairs(list) do
-            -- When the commented text was deleted from the source, there is
-            -- nothing to show in the PDF.
-            if #Comments.words(item.quoted) > 0 then
-                if not progress("comment", index, #list) then return nil, "cancelled" end
-                local page, rects, code = session:sourceToPdf(project_id, item.file, item.line, item.column, compiled)
-                -- An HTTP error, rather than no place found, means Overleaf
-                -- has discarded the compile.
-                if not page and code and recompile then
-                    compiled = recompile()
-                    recompile = nil
-                    if compiled then
-                        page, rects = session:sourceToPdf(project_id, item.file, item.line, item.column, compiled)
-                    end
-                end
-                if not compiled then break end
-                item.page, item.rects = page, rects
-            end
-        end
-    end
+    Comments.sort(list)
+    return list
+end
 
+--- By position in the PDF as far as known, then in the source.
+function Comments.sort(list)
     table.sort(list, function(a, b)
         if a.page and b.page and a.page ~= b.page then return a.page < b.page end
         if (a.page == nil) ~= (b.page == nil) then return a.page ~= nil end
@@ -121,7 +106,44 @@ function Comments.load(session, project_id, compiled, recompile, progress)
         if a.doc_index ~= b.doc_index then return a.doc_index < b.doc_index end
         return a.offset < b.offset
     end)
-    return list
+end
+
+--- Finds each comment in a PDF: sets its page, rects and text, and
+-- `approximate` when only the place Overleaf gives for its line is known.
+-- The PDF is searched first, which needs no network. Comparing with SyncTeX on
+-- real papers, that also finds more, and does not take one place for another.
+-- @param pdf { pages = number of pages, words = function(page) }
+-- @param ask optional function(comment) returning what Session:sourceToPdf()
+--   does, for the comments that are not found
+-- @param progress optional, as for load(), with kind "comment"
+-- @return true, or nil when cancelled
+function Comments.locate(list, pdf, ask, progress)
+    local words = {}
+    local function wordsOn(page)
+        words[page] = words[page] or Anchor.wordsOf(pdf.words(page))
+        return words[page]
+    end
+    for index, comment in ipairs(list) do
+        if progress and not progress("comment", index, #list) then return nil end
+        local page, first, last
+        if comment.passage then page, first, last = Anchor.findPassage(comment.passage, pdf.pages, wordsOn) end
+        if page then
+            comment.page = page
+            comment.rects, comment.text = Comments.wordRects(pdf.words(page), first, last)
+        elseif ask and comment.quoted ~= "" then
+            local rects, code
+            page, rects, code = ask(comment)
+            if page and page <= pdf.pages then
+                comment.page = page
+                comment.rects, comment.text = Comments.findOnPage(comment.quoted, pdf.words(page), rects)
+                if not comment.rects then comment.rects, comment.approximate = rects, true end
+            elseif code then
+                ask = nil -- Overleaf has discarded this PDF's compile
+            end
+        end
+    end
+    Comments.sort(list)
+    return true
 end
 
 --- Lowercase words of a passage, with LaTeX commands, braces and
@@ -213,6 +235,11 @@ function Comments.findOnPage(quoted, page_words, rects)
     local first, last = search(true)
     if not first then first, last = search(false) end
     if not first then return nil end
+    return Comments.wordRects(page_words, first, last)
+end
+
+--- @return list of rectangles covering some words of a page, and their text
+function Comments.wordRects(page_words, first, last)
     local rects_out, text = {}, {}
     for i = first, last do
         local w = page_words[i]

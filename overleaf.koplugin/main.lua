@@ -115,6 +115,9 @@ end
 -- On highlights, the plugin adds:
 --   overleaf_sent         time the note was sent
 --   overleaf_thread       its comment thread on Overleaf, if it became one
+--   overleaf_doc          the id of the source file it is in
+--   overleaf_messages     that thread's messages when last seen
+--   overleaf_resolved     true when the thread was found to be resolved
 --   overleaf_sent_note    note text last put on Overleaf, for comments; when
 --                         the note is changed, the comment is edited to match.
 --                         "" when unknown (comments sent by older versions)
@@ -123,9 +126,8 @@ end
 --                         edit replaces, when it was made on the source
 --   overleaf_build        compile the highlight was made on, set when the PDF
 --                         was replaced while the note was still unsent
---   overleaf_imported     a collaborator's comment shown from Overleaf, with
---                         overleaf_messages, its messages, and overleaf_doc,
---                         the id of the source file it is in
+--   overleaf_imported     a collaborator's comment shown from Overleaf
+--   overleaf_approximate  true when only its line's place in the PDF is known
 
 function Overleaf:read(key)
     return self.settings:readSetting(key)

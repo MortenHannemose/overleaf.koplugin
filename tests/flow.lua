@@ -5,6 +5,8 @@ local repo = arg[1]
 package.path = repo .. "/overleaf.koplugin/?.lua;" .. package.path
 G_reader_settings = { readSetting=function() end }
 local sent_context
+local sent_edit
+local resolved_threads, remote_threads, new_pdf = {}, {}
 local fork_fails, meanwhile, pipe
 local shown, online, reply = {}, true, "expired"
 local function any() local t = {}; return setmetatable(t, {__index=function() return function() end end}) end
@@ -35,6 +37,7 @@ local mods = {
  ["ui/widget/menu"]={ new=function(_,o) o.kind="menu"; o.text=o.title
    o.switchItemTable=function(m,title,items) m.text=title; m.item_table=items end; return o end },
  ["ui/widget/textviewer"]=widget("viewer"),
+ ["document/documentregistry"]={ openDocument=function() return new_pdf end },
  ["ui/widget/inputdialog"]={ new=function(_,o) o.kind="input"; o.onShowKeyboard=function() end; o.onCloseKeyboard=function() end; o.getInputText=function() return o.typed end; return o end }, datastorage={ getSettingsDir=function() return "." end },
  ["ol/pairing"]={ share=function(_,_t,_text,_f,remark) shown[#shown+1]={kind="share",text=remark} return true end },
  ["apps/filemanager/filemanagerutil"]={ abbreviate=function(x) return x end },
@@ -49,17 +52,21 @@ local mods = {
      return nil,"failed" end
    function s:listProjects() if reply=="ok" then return {{id="p",name="n",updated="new"}} end; return nil,"err" end
    function s:postMessage() if reply=="ok" then return {} end return nil,"no answer" end
-   s.resolveThread=s.postMessage
+   function s:resolveThread(_,doc,id) if reply=="ok" then resolved_threads[#resolved_threads+1]=tostring(doc).."/"..id return {} end return nil,"no answer" end
+   function s:threads() if reply=="ok" then return remote_threads end return nil,"no answer" end
+   function s:ranges() return {{id="docX",ranges={comments={{op={t="Told"}}}}}} end
    function s:requestJson() return nil,"offline" end
    function s:compile() if reply=="ok" then return {build="b2",pdf_url="u",size=1} end return nil,"no pdf" end
    function s:download() return true end
    function s:openSharedProject() return nil,"bad link" end
    return s end },
  ["ol/realtime"]={},
- ["ol/comments"]={ load=function() return {{thread_id="t1",quoted="word",page=1,thread={messages={{content="hi"}}}}} end,
+ ["ol/comments"]={ load=function() return {{thread_id="t1",doc_id="d1",quoted="word",page=1,thread={messages={{content="hi"}}}}} end,
+   locate=function(list) for _,c in ipairs(list) do c.rects={{x=1,y=1,w=1,h=1}}; c.text="word" end return true end,
    words=function() return {"word"} end, findOnPage=function() return {{x=1,y=1,w=1,h=1}},"word" end },
  ["ol/feedback"]={ open=function() if reply~="ok" then return nil,"no channel" end
-   return { close=function() end, comment=function(_,_t,note,_h,context) sent_context=context; return {thread="T"..note,placement="exact"} end } end },
+   return { close=function() end, comment=function(_,_t,note,_h,context) sent_context=context; return {thread="T"..note,doc="d1",placement="exact"} end,
+     replace=function(_,_t,r,_h,note) sent_edit={r,note}; return {kind="tracked",doc="d1"} end } end },
  ["ol/util"]={ parseIsoUtc=function(x) return x=="new" and 1e9 or 0 end, jsonEncode=function(t) return t end, jsonDecode=function(t) return t end, parseCredential=function() return {kind="cookie",value="new"} end },
 }
 table.insert(package.searchers or package.loaders, 1, function(n)
@@ -72,7 +79,7 @@ local function fresh(opts)
   store={ account={cookie="a",email="e"}, projects={p={file="/x/a.pdf",name="n"}}, auto_send=opts.auto }
   local settings={ readSetting=function(_,k) return store[k] end, saveSetting=function(_,k,v) store[k]=v end,
     delSetting=function(_,k) store[k]=nil end, flush=function() end }
-  return setmetatable({ settings=settings, ui={ document={file="/x/a.pdf"}, annotation={annotations={{text="t",note="n",page=1}}}, handleEvent=function() end } }, P)
+  return setmetatable({ settings=settings, ui={ document={file="/x/a.pdf",getPageCount=function() return 1 end}, annotation={annotations={{text="t",note="n",page=1}}}, handleEvent=function() end } }, P)
 end
 local function last() return shown[#shown] or {} end
 local fails,n=0,0
@@ -166,16 +173,85 @@ check("resolve asks first", ask.kind=="confirm" and #list==2)
 reply="offline"; ask.ok_callback(); check("failed resolve changes nothing", #list==2 and #m.item_table==1 and not m.is_closed)
 reply="ok"; ask.ok_callback(); check("resolved: gone from PDF and list", #list==1 and list[1].note=="n" and m.is_closed and last().text=="Resolved.")
 -- Tapping an imported comment on the PDF
+remote_threads={t1={messages={{content="hi"}}}}
 q,list=thread(); table.remove(list,2); q.ui.document.getTextBoxes=function() return {} end
 q.ui.annotation.addItem=function(a,x) table.insert(a.annotations,x) end; q:getComments("p")
 local plain=0; q.ui.highlight={showHighlightNoteOrDialog=function() plain=plain+1 end}; q:addThreadOnTap()
 q.ui.highlight:showHighlightNoteOrDialog(1); check("own note: normal window", plain==1)
 q.ui.highlight:showHighlightNoteOrDialog(2); viewer=last(); check("imported comment: thread", plain==1 and viewer.kind=="viewer" and viewer.text:find("hi",1,true))
 button(viewer,"Reply")(); dialog=last(); dialog.typed="answer"; button(dialog,"Send")()
+remote_threads.t1.messages[2]={content="answer",user={first_name="Me"}}
 check("reply from the PDF", list[2].note=="Someone: hi\nYou: answer" and #list[2].overleaf_messages==2 and #q:pendingNotes()==1)
 q.ui.highlight:showHighlightNoteOrDialog(2); button(last(),"Resolve")(); last().ok_callback(); check("resolve from the PDF", #list==1)
 list[2]={text="w",note="Old: x",overleaf_imported=true}; q.ui.highlight:showHighlightNoteOrDialog(2); check("imported by an older version: normal window", plain==2)
 q.ui.highlight={}; q:addThreadOnTap(); check("missing function tolerated", next(q.ui.highlight)==nil)
+-- Own comments: the thread, replies fetched behind it, and KOReader's window to edit
+local function tapper(item)
+  local q=fresh{reply="ok"}; q.ui.annotation.annotations={item}; local normal=0
+  q.ui.highlight={showHighlightNoteOrDialog=function() normal=normal+1 end}; q:addThreadOnTap(); shown={}
+  return q, function() q.ui.highlight:showHighlightNoteOrDialog(1) end, function() return normal end end
+local own={text="w",note="my note",page=1,overleaf_sent=1,overleaf_sent_note="my note",overleaf_thread="T1"}
+remote_threads={T1={messages={{content="my note",user={first_name="Me"}},{content="I agree",user={first_name="Ann"}}}}}
+local tap,normal; q,tap,normal=tapper(own); later={}; tap()
+check("own comment shown at once", #shown==1 and last().text:find("You.*my note"))
+runLater(); check("then with the reply", #shown==2 and shown[1].is_closed and last().text:find("Ann.*I agree") and own.note=="my note" and #q:pendingNotes()==0)
+tap(); check("nothing new: not shown again", #shown==3)
+button(last(),"Edit or delete my note")(); check("own comment can be edited", normal()==1)
+remote_threads.T1.messages[3]={content="more"}; later={}; tap(); button(last(),"Close")(); local count=#shown; runLater(); check("closed: stays closed", #shown==count and #own.overleaf_messages==3)
+remote_threads.T1.resolved=true; tap(); check("resolved is said", last().text:find("was resolved",1,true) and not button(last(),"Resolve") and own.overleaf_resolved)
+-- Deleting what is on Overleaf
+local function deleted(...) local q=fresh{reply="ok"}; resolved_threads={}
+  local tick,queue=ui.nextTick,{}; ui.nextTick=function(_,f) queue[#queue+1]=f end
+  for _,i in ipairs{...} do q:onAnnotationsModified({i,nb_notes_added=-1,index_modified=-1}) end
+  ui.nextTick=tick; for _,f in ipairs(queue) do f() end; return q end
+deleted({text="w",note="n",overleaf_sent=1,overleaf_thread="T1",overleaf_doc="d1"}, {text="w",note="n",overleaf_sent=1,overleaf_thread="Told"})
+check("asked once for two", #shown==1 and shown[1].text:find("the 2 comments",1,true)); shown[1].ok_callback()
+check("both resolved", table.concat(resolved_threads," ")=="d1/T1 docX/Told" and last().text=="Resolved.")
+deleted({text="w",note="n"}); check("unsent note: no question", #shown==0)
+online=false; deleted({text="w",note="n",overleaf_sent=1,overleaf_thread="T1"}); online=true; check("offline: only told", #shown==1 and shown[1].kind=="info")
+deleted({text="w",overleaf_replacement="x",note="s",overleaf_sent=1}); check("sent edit: told", #shown==1 and shown[1].kind=="info")
+q=fresh{reply="ok"}; local bare={text="w",overleaf_sent=1,overleaf_thread="T1",overleaf_sent_note="n"}; q:onAnnotationsModified({bare,nb_highlights_added=1,nb_notes_added=-1})
+bare.note="new"; check("only the note deleted: asks, and a new note is new", last().kind=="confirm" and bare.overleaf_thread==nil and bare.overleaf_sent==nil)
+q=fresh{reply="ok"}; q.ui.bookmark={removeItem=function(_,x) q:onAnnotationsModified({x,nb_notes_added=-1,index_modified=-1}) end}
+q:notesOf("/x/a.pdf").remove({text="w",note="n",overleaf_sent=1,overleaf_thread="T1"}); check("removed by the plugin: no question", #shown==0)
+-- Suggested edits: made, changed, sent
+q=fresh{reply="ok"}; local notes=q.ui.annotation.annotations; notes[1]=nil
+local hl={saveHighlight=function() notes[1]={text="old",page=1} return 1 end,onClose=function() end}
+q:editSuggestion(hl,"old"); dialog=last(); dialog.typed="old"; button(dialog,"Save suggestion")(); check("unchanged: said, and stays open", not dialog.is_closed and #notes==0)
+dialog.typed="new"; button(dialog,"Save suggestion")(); check("suggestion saved", dialog.is_closed and notes[1].overleaf_replacement=="new" and notes[1].note=="Suggested edit: new")
+q.ui.highlight={showHighlightNoteOrDialog=function() error("normal window") end}; q:addThreadOnTap()
+q.ui.highlight:showHighlightNoteOrDialog(1); dialog=last(); check("tap reopens it", dialog.kind=="input" and dialog.input=="new")
+dialog.typed="newer"; button(dialog,"Save suggestion")(); check("changed", notes[1].overleaf_replacement=="newer" and notes[1].note=="Suggested edit: newer")
+q:sendNotes("p"); check("suggestion sent", sent_edit[1]=="newer" and sent_edit[2]==nil and #q:pendingNotes()==0)
+notes[1]={text="old",page=1,overleaf_replacement="",note="Suggested edit: delete this",overleaf_sent=1}; q.ui.highlight:showHighlightNoteOrDialog(1); check("sent edit can be read", last().kind=="viewer" and last().text:find("delete this",1,true))
+q:editSuggestion(hl,"old"); button(last(),"Suggest deletion")(); check("deletion", notes[1].overleaf_replacement=="" and notes[1].note=="Suggested edit: delete this")
+-- After an update: a clean PDF, or exactly what is open on Overleaf
+local function person(e) return {email=e,first_name=e} end
+local function update(auto, load)
+  q=fresh{reply="ok"}; store.auto_comments=auto; notes=q.ui.annotation.annotations
+  notes[1]={text="a",note="unsent",page=1}
+  notes[2]={text="b",note="mine",page=1,overleaf_sent=1,overleaf_sent_note="mine",overleaf_thread="t2"}
+  notes[3]={text="c",note="Ann: old",page=1,overleaf_imported=true,overleaf_sent=1,overleaf_thread="t3"}
+  q.ui.bookmark={removeItem=function(_,x) for i,y in ipairs(notes) do if x==y then table.remove(notes,i) end end end}
+  local placed,real,rename,original={},q.notesOf,os.rename,mods["ol/comments"].load
+  q.notesOf=function(s,f,closed) if closed then return {annotations=placed,add=function(i) placed[#placed+1]=i end,remove=function() end,save=function() end} end return real(s,f) end
+  new_pdf={getPageCount=function() return 1 end,close=function() end}; mods["ol/comments"].load=load
+  os.rename=function() return true end; q.ui.reloadDocument=function(_,swap) swap() end
+  q:download("p","n",true); os.rename=rename; mods["ol/comments"].load=original
+  return placed end
+local placed=update(nil)
+check("clean: only the unsent note stays", #placed==0 and #notes==1 and notes[1].note=="unsent" and last().text:find("not shown on the new PDF",1,true))
+placed=update(true,function() return {{thread_id="t2",doc_id="d",page=1,quoted="b",thread={messages={{content='[On: "b"]\nmine',user=person("e")},{content="ok",user=person("ann")}}}},
+  {thread_id="t4",doc_id="d",page=1,quoted="d",thread={messages={{content="new",user=person("ann")}}}},{thread_id="t5",quoted="gone",thread={messages={{content="x"}}}}} end)
+check("all from Overleaf", #notes==1 and #placed==2 and placed[1].note=="mine" and not placed[1].overleaf_imported and #placed[1].overleaf_messages==2 and placed[2].note=="ann: new" and placed[2].overleaf_imported)
+q.ui.annotation.annotations=placed; check("nothing fetched is sent back", #q:pendingNotes()==0)
+placed[1].note="changed"; check("own fetched comment can be edited", #q:pendingNotes()==1)
+-- Tapping: own and fetched comments, on this PDF or from Overleaf, all open their thread
+local edits=0; q.ui.highlight={showHighlightNoteOrDialog=function() edits=edits+1 end}; q:addThreadOnTap(); reply="offline"
+placed[1].note="mine"; q.ui.highlight:showHighlightNoteOrDialog(1); check("own comment: thread, can be edited", last().kind=="viewer" and button(last(),"Reply") and button(last(),"Edit or delete my note"))
+q.ui.highlight:showHighlightNoteOrDialog(2); check("someone else's: thread", last().kind=="viewer" and button(last(),"Reply") and not button(last(),"Edit or delete my note") and edits==0)
+placed=update(true,function() return nil,"no" end); check("failed fetch is said", #placed==0 and last().text:find("were not fetched",1,true))
+new_pdf=nil
 -- Account and links
 q=fresh(); store.account.ended=true; local again; q.pair=function() again=true end; q:connectMenuItems()[1].callback()
 check("ended login: connect first", last().kind=="buttons" and last().buttons[1][1].text=="Connect again"); last().buttons[1][1].callback(); check("connects", again and store.account~=nil)

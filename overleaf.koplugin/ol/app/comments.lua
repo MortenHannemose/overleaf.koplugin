@@ -2,6 +2,7 @@
 Part of the plugin (see main.lua): showing comments that are on Overleaf.
 ]]
 
+local NetworkMgr = require("ui/network/manager")
 local ConfirmBox = require("ui/widget/confirmbox")
 local Event = require("ui/event")
 local InputDialog = require("ui/widget/inputdialog")
@@ -15,6 +16,7 @@ local T = ffiutil.template
 local _ = require("gettext")
 local N_ = _.ngettext
 local Comments = require("ol/comments")
+local Notes = require("ol/notes")
 
 local Widgets = require("ol/app/widgets")
 local commentProgress = Widgets.commentProgress
@@ -36,8 +38,8 @@ local function authorName(message)
     return _("Someone")
 end
 
---- Puts a thread's messages on the highlight that shows it: as its note, and
--- one by one for showImported().
+--- Puts a thread's messages on the highlight that shows it, for
+-- showImported(); on a collaborator's comment also as its note.
 local function setMessages(item, messages)
     local lines, kept = {}, {}
     for _i, message in ipairs(messages) do
@@ -45,96 +47,107 @@ local function setMessages(item, messages)
         table.insert(lines, author .. ": " .. message.content)
         table.insert(kept, { user = { first_name = author }, content = message.content, timestamp = message.timestamp })
     end
-    item.note = table.concat(lines, "\n")
+    if item.overleaf_imported then item.note = table.concat(lines, "\n") end
     item.overleaf_messages = kept
 end
 
---- Shows Overleaf comments as highlights on a PDF, replacing the ones shown
--- before (they may have been resolved since). Comments on text that is not
--- in this PDF, or was deleted from the source, are left out.
--- @param list what Comments.load() returned for this PDF's compile
--- @return number of comments placed, number left out
-function Overleaf:placeComments(document, notes, list)
-    local own, old = {}, {}
+--- Puts Overleaf's open comments on a PDF as highlights, so that it shows
+-- exactly those: ones shown before that are no longer open are taken off. The
+-- user's own comments come back as their own notes, which they can edit.
+-- Comments without a place in this PDF are left out.
+-- @param list what loadComments() returned for this PDF
+-- @return number of comments shown, number left out
+function Overleaf:placeComments(notes, list)
+    local account = self:read("account")
+    local open, own, old = {}, {}, {}
+    for _i, comment in ipairs(list) do open[comment.thread_id] = true end
     for _i, item in ipairs(notes.annotations) do
-        if item.overleaf_imported then
-            table.insert(old, item)
-        elseif item.overleaf_thread then
-            own[item.overleaf_thread] = true -- sent from here; already shown
+        if item.overleaf_thread then
+            if not item.overleaf_imported and (open[item.overleaf_thread] or Notes.isPending(item)) then
+                own[item.overleaf_thread] = item -- made on this PDF: the place is right
+            else
+                table.insert(old, item)
+            end
         end
     end
-    for _i, item in ipairs(old) do
-        notes.remove(item)
-    end
+    for _i, item in ipairs(old) do notes.remove(item) end
 
-    local words, added, missed = {}, {}, 0
+    local added, shown, missed = {}, 0, 0
     for _i, comment in ipairs(list) do
-        if not own[comment.thread_id] and #Comments.words(comment.quoted) > 0 then
-            local page = comment.page
-            local rects, text
-            if page then
-                words[page] = words[page] or pageWords(document, page)
-                rects, text = Comments.findOnPage(comment.quoted, words[page], comment.rects)
-            end
-            if rects then
-                local first, last = rects[1], rects[#rects]
-                local item = {
-                    page = page,
-                    pos0 = { page = page, x = first.x + 1, y = first.y + first.h / 2, zoom = 1, rotation = 0 },
-                    pos1 = { page = page, x = last.x + last.w - 1, y = last.y + last.h / 2, zoom = 1, rotation = 0 },
-                    pboxes = rects,
-                    text = text,
-                    drawer = G_reader_settings:readSetting("highlight_drawing_style") or "lighten",
-                    datetime = os.date("%Y-%m-%d %H:%M:%S"),
-                    overleaf_imported = true,
-                    overleaf_sent = os.time(), -- never send it back
-                    overleaf_thread = comment.thread_id,
-                    overleaf_doc = comment.doc_id,
-                }
-                setMessages(item, comment.thread.messages)
-                notes.add(item)
-                table.insert(added, item)
+        local messages = comment.thread.messages
+        if own[comment.thread_id] then
+            setMessages(own[comment.thread_id], messages) -- maybe with replies
+            shown = shown + 1
+        elseif comment.page and comment.rects[1] then
+            local page, rects = comment.page, comment.rects
+            local first, last = rects[1], rects[#rects]
+            local author = type(messages[1].user) == "table" and messages[1].user.email
+            local mine = account and account.email and author == account.email
+            local item = {
+                page = page,
+                pos0 = { page = page, x = first.x + 1, y = first.y + first.h / 2, zoom = 1, rotation = 0 },
+                pos1 = { page = page, x = last.x + last.w - 1, y = last.y + last.h / 2, zoom = 1, rotation = 0 },
+                pboxes = rects,
+                text = comment.text or comment.quoted,
+                drawer = G_reader_settings:readSetting("highlight_drawing_style") or "lighten",
+                datetime = os.date("%Y-%m-%d %H:%M:%S"),
+                overleaf_sent = os.time(), -- never send it back
+                overleaf_thread = comment.thread_id,
+                overleaf_doc = comment.doc_id,
+                overleaf_approximate = comment.approximate,
+            }
+            if mine then
+                -- Without the line Feedback:comment() may have put in front.
+                item.note = messages[1].content:gsub('^%[On: ".-"%]\n', "")
+                item.overleaf_sent_note = item.note
             else
-                missed = missed + 1
+                item.overleaf_imported = true
             end
+            setMessages(item, messages)
+            notes.add(item)
+            table.insert(added, item)
+            shown = shown + 1
+        else
+            missed = missed + 1
         end
     end
     added.nb_notes_added = #added -- removing them later counts them down
     notes.save(added)
-    return #added, missed
+    return shown, missed
 end
 
---- Like placeComments(), for a PDF that is not open.
-function Overleaf:placeCommentsInFile(file, list)
-    local document = require("document/documentregistry"):openDocument(file)
-    if not document then return 0, #list end
-    local ok, placed, missed = pcall(self.placeComments, self, document, self:notesOf(file, true), list)
-    document:close() -- also tells the registry
-    if not ok then
-        logger.err("Overleaf: could not place comments:", placed)
-        return 0, #list
-    end
-    return placed, missed
+--- Finds comments in a PDF, see Comments.locate().
+-- @param compiled optional { build, clsi_server } of this PDF, to ask Overleaf
+--   about comments that searching does not find
+-- @return true, or nil when the user stopped it
+function Overleaf:locateComments(session, project_id, list, document, compiled)
+    local words = {}
+    return Comments.locate(list, {
+        pages = document:getPageCount(),
+        words = function(page)
+            words[page] = words[page] or pageWords(document, page)
+            return words[page]
+        end,
+    }, compiled and function(comment)
+        return session:sourceToPdf(project_id, comment.file, comment.line, comment.column, compiled)
+    end, commentProgress)
 end
 
 --- Loads a project's open comments inside runOnline(), telling the user
 -- when that fails.
--- @param record when given, each comment is also found in this downloaded
---   PDF. If Overleaf no longer has its compile, a new one is good enough:
---   the commented words are checked on the page anyway.
+-- @param document optional: the PDF to find them in; compiled: see locateComments()
 -- @return list of comments, settings key of the session -- or nil
-function Overleaf:loadComments(project_id, record)
+function Overleaf:loadComments(project_id, document, compiled)
     local session, key, link = self:projectSession(project_id)
     if not session then return end
-    local compiled, recompile
-    if record and record.build then
-        compiled = { build = record.build, clsi_server = record.clsi_server }
-        recompile = function() return session:compile(project_id, self:mainFile(project_id)) end
-    end
     local message = link and _("Overleaf shows comments only to collaborators, not through a view-only sharing link.")
         or _("Could not load comments: %1")
     local list = self:try(session, key, message, function()
-        return Comments.load(session, project_id, compiled, recompile, commentProgress)
+        local loaded, err = Comments.load(session, project_id, commentProgress)
+        if loaded and document and not self:locateComments(session, project_id, loaded, document, compiled) then
+            return nil, "cancelled"
+        end
+        return loaded, err
     end)
     Trapper:clear()
     return list, key
@@ -146,18 +159,18 @@ function Overleaf:getComments(project_id)
     if not record or not record.file then return end
     self:runOnline(function(progress)
         progress(_("Getting comments…"))
-        local list = self:loadComments(project_id, record)
+        local open = self.ui.document and self.ui.document.file == record.file
+        local document = open and self.ui.document or require("document/documentregistry"):openDocument(record.file)
+        if not document then return end
+        local list = self:loadComments(project_id, document,
+            record.build and { build = record.build, clsi_server = record.clsi_server })
+        if not open then document:close() end -- also tells the registry
         if not list then return end
-        local placed, missed
-        if self.ui.document and self.ui.document.file == record.file then
-            placed, missed = self:placeComments(self.ui.document, self:notesOf(record.file), list)
-        else
-            placed, missed = self:placeCommentsInFile(record.file, list)
-        end
-        local text = T(N_("Showing 1 comment from Overleaf.", "Showing %1 comments from Overleaf.", placed), placed)
+        local shown, missed = self:placeComments(self:notesOf(record.file), list)
+        local text = T(N_("Showing 1 comment from Overleaf.", "Showing %1 comments from Overleaf.", shown), shown)
         if missed > 0 then
-            text = text .. "\n\n" .. T(N_("1 comment could not be added: its text was not found on the page (for example a formula, figure or reference, or text that changed since this PDF). It is under Comments → List comments.",
-                "%1 comments could not be added: their text was not found on the page (for example a formula, figure or reference, or text that changed since this PDF). They are under Comments → List comments.", missed), missed)
+            text = text .. "\n\n" .. T(N_("1 comment has no place in this PDF, for example because its text was deleted or changed since. It is under Comments → List comments.",
+                "%1 comments have no place in this PDF, for example because their text was deleted or changed since. They are under Comments → List comments.", missed), missed)
         end
         notify(text)
     end)
@@ -169,7 +182,7 @@ function Overleaf:showComments(project_id)
         progress(_("Getting comments…"))
         -- Page numbers only when that PDF is the one open.
         local open = record and self.ui.document and self.ui.document.file == record.file
-        local list, key = self:loadComments(project_id, open and record or nil)
+        local list, key = self:loadComments(project_id, open and self.ui.document or nil)
         if not list then return end
         if #list == 0 then
             notify(_("This project has no open comments."))
@@ -206,14 +219,8 @@ end
 
 --- Turns to the page of a comment and marks the commented text.
 function Overleaf:showCommentInPdf(comment)
-    local page = comment.page
-    local rects = comment.rects
-    local ok, words = pcall(pageWords, self.ui.document, page)
-    if ok then
-        rects = Comments.findOnPage(comment.quoted, words, comment.rects) or rects
-    end
-    self.ui:handleEvent(Event:new("GotoPage", page))
-    self.ui.view.highlight.temp[page] = rects
+    self.ui:handleEvent(Event:new("GotoPage", comment.page))
+    self.ui.view.highlight.temp[comment.page] = comment.rects
     UIManager:setDirty(self.ui.dialog, "ui")
 end
 
@@ -225,7 +232,7 @@ function Overleaf:changeImported(project_id, thread_id, change)
     if not record or not record.file or lfs.attributes(record.file, "mode") ~= "file" then return end
     local notes = self:notesOf(record.file)
     for _i, item in ipairs(notes.annotations) do
-        if item.overleaf_imported and item.overleaf_thread == thread_id then
+        if item.overleaf_thread == thread_id then
             change(item, notes)
             notes.save()
             return
@@ -233,8 +240,9 @@ function Overleaf:changeImported(project_id, thread_id, change)
     end
 end
 
---- Shows the thread when an imported comment is tapped on the PDF, instead of
--- KOReader's note window, to reply or resolve from there. KOReader has no
+--- Shows the thread when a comment that is on Overleaf is tapped on the PDF,
+-- instead of KOReader's note window, to reply or resolve from there; and the
+-- suggestion when a suggested edit is tapped. KOReader has no
 -- hook for this, so its function is wrapped; without that function (it was
 -- renamed before), tapping shows the normal note window.
 function Overleaf:addThreadOnTap()
@@ -244,13 +252,18 @@ function Overleaf:addThreadOnTap()
         if type(original) == "function" then
             highlight[name] = function(this, index, ...)
                 local item = self.ui.annotation and self.ui.annotation.annotations[index]
-                local project_id = item and item.overleaf_imported and self:currentProject()
-                -- Comments imported by older versions lack the messages.
-                if not project_id or not item.overleaf_messages then
-                    return original(this, index, ...)
+                local project_id = item and self:currentProject()
+                if project_id and item.overleaf_replacement and not item.overleaf_sent then
+                    self:editSuggestion(nil, item.text, item.overleaf_source, nil, item)
+                    return true
+                elseif project_id and item.overleaf_thread then
+                    self:showImported(project_id, item, function() original(this, index) end)
+                    return true
+                elseif project_id and item.overleaf_replacement then
+                    self:showSentSuggestion(item)
+                    return true
                 end
-                self:showImported(project_id, item)
-                return true
+                return original(this, index, ...)
             end
             return
         end
@@ -258,15 +271,139 @@ function Overleaf:addThreadOnTap()
     logger.info("Overleaf: cannot show threads on tap in this version of KOReader")
 end
 
-function Overleaf:showImported(project_id, item)
-    local messages = {}
-    for i, message in ipairs(item.overleaf_messages) do messages[i] = message end
-    self:showThread(project_id, {
-        quoted = item.text,
-        thread = { messages = messages },
-        thread_id = item.overleaf_thread,
-        doc_id = item.overleaf_doc,
-    }, self:read("account") ~= nil)
+--- Shows the thread of a comment on the open PDF as last known, and again
+-- when Overleaf turns out to have replies. That asks for the threads only, so
+-- it does not take longer in a project with many comments on many pages.
+-- @param edit function() opening KOReader's own window for the note
+function Overleaf:showImported(project_id, item, edit)
+    local own = not item.overleaf_imported
+    local function current()
+        local messages = {}
+        for i, message in ipairs(item.overleaf_messages or {}) do messages[i] = message end
+        if #messages == 0 or (own and Notes.isPending(item)) then
+            messages[1] = { user = { first_name = own and _("You") or _("Comment") }, content = item.note or "",
+                timestamp = (item.overleaf_sent or 0) * 1000 }
+        end
+        return {
+            quoted = item.text,
+            thread = { messages = messages },
+            thread_id = item.overleaf_thread,
+            doc_id = item.overleaf_doc,
+            resolved = item.overleaf_resolved,
+            approximate = item.overleaf_approximate,
+            edit = own and not item.overleaf_replacement and edit or nil,
+        }
+    end
+    local can_write = self:read("account") ~= nil
+    local shown = current()
+    self:showThread(project_id, shown, can_write)
+    if not self:canSend() or self.busy or not NetworkMgr:isConnected() then return end
+
+    local thread_id = item.overleaf_thread
+    self:inSubprocess(function(session)
+        local threads, err = session:threads(project_id)
+        if not threads then return nil, err end
+        local thread = threads[thread_id]
+        if not thread or not thread.messages then return { gone = true } end
+        local messages = {}
+        for _i, message in ipairs(thread.messages) do
+            table.insert(messages, { user = { first_name = authorName(message) },
+                content = message.content, timestamp = message.timestamp })
+        end
+        return { messages = messages, resolved = thread.resolved and true or false }
+    end, function(answer)
+        if not answer or shown.used then return end -- being answered or resolved
+        local before = #(item.overleaf_messages or {})
+        local changed = (item.overleaf_resolved == true) ~= (answer.gone or answer.resolved or false)
+        if answer.messages then
+            for i, message in ipairs(answer.messages) do
+                local known = item.overleaf_messages and item.overleaf_messages[i]
+                if not known or known.content ~= message.content then changed = true end
+            end
+            if before ~= #answer.messages then changed = true end
+            setMessages(item, answer.messages)
+        end
+        item.overleaf_resolved = (answer.gone or answer.resolved) and true or nil
+        if changed and shown.viewer then
+            UIManager:close(shown.viewer)
+            shown = current()
+            self:showThread(project_id, shown, can_write)
+        end
+    end)
+end
+
+--- Resolves a thread; notes sent by older versions lack the document it is in.
+local function resolveThread(session, project_id, thread_id, doc_id)
+    if not doc_id then
+        local ranges, err = session:ranges(project_id)
+        if not ranges then return nil, err end
+        for _i, doc in ipairs(ranges) do
+            for _j, comment in ipairs(doc.ranges and doc.ranges.comments or {}) do
+                if comment.op and comment.op.t == thread_id then doc_id = doc.id end
+            end
+        end
+        if not doc_id then return nil, _("the comment is no longer on Overleaf") end
+    end
+    return session:resolveThread(project_id, doc_id, thread_id)
+end
+
+--- The user removed a highlight, or only its note, that is on Overleaf too:
+-- asks what to do with it there. Several removed together are asked about once.
+-- @param highlight_stays true when only the note was removed
+function Overleaf:onNoteDeleted(item, highlight_stays)
+    local project_id = item.overleaf_sent and self:currentProject()
+    if not project_id then return end
+    if item.overleaf_thread and not item.overleaf_resolved then
+        local first = self.deleted == nil
+        self.deleted = self.deleted or {}
+        table.insert(self.deleted, { thread_id = item.overleaf_thread, doc_id = item.overleaf_doc })
+        if first then
+            UIManager:nextTick(function()
+                local deleted = self.deleted
+                self.deleted = nil
+                self:askToResolve(project_id, deleted)
+            end)
+        end
+    elseif item.overleaf_replacement then
+        notify(_("Removed here only. The suggested edit is still on Overleaf."), 3)
+    end
+    if highlight_stays then
+        -- Now a plain highlight; a new note on it is a new comment.
+        for key in pairs(item) do
+            if type(key) == "string" and key:find("^overleaf_") then item[key] = nil end
+        end
+    end
+end
+
+function Overleaf:askToResolve(project_id, deleted)
+    local count = #deleted
+    if not self:canSend() or not NetworkMgr:isConnected() then
+        notify(N_("Removed here only. The comment is still on Overleaf.",
+            "Removed here only. The comments are still on Overleaf.", count), 3)
+        return
+    end
+    UIManager:show(ConfirmBox:new{
+        text = T(N_("Removed from this PDF. Resolve the comment on Overleaf too?\n\nIt then disappears from the open comments, for your collaborators too.",
+            "Removed from this PDF. Resolve the %1 comments on Overleaf too?\n\nThey then disappear from the open comments, for your collaborators too.", count), count),
+        ok_text = _("Resolve"),
+        cancel_text = _("Only remove here"),
+        ok_callback = function()
+            self:runOnline(function(progress)
+                progress(_("Resolving…"))
+                local done = self:try(self:accountSession(), "account", _("Could not resolve on Overleaf: %1"), function(session)
+                    for _i, comment in ipairs(deleted) do
+                        local ok, err = resolveThread(session, project_id, comment.thread_id, comment.doc_id)
+                        if not ok then return nil, err end
+                    end
+                    return true
+                end)
+                if done then
+                    Trapper:clear()
+                    notify(_("Resolved."), 2)
+                end
+            end)
+        end,
+    })
 end
 
 --- @param list_menu optional: the list the comment was opened from
@@ -278,6 +415,13 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
         table.insert(lines, authorName(message) .. " · " .. os.date("%d %b %Y %H:%M", (message.timestamp or 0) / 1000))
         table.insert(lines, message.content)
         table.insert(lines, "")
+    end
+
+    if comment.approximate then
+        table.insert(lines, _("These words were not found in this PDF. The highlight is about where they belong."))
+    end
+    if comment.resolved then
+        table.insert(lines, _("This comment was resolved on Overleaf."))
     end
 
     local viewer
@@ -292,6 +436,7 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
         end)
     end
     local function reply()
+        comment.used = true
         local dialog
         dialog = InputDialog:new{
             title = _("Reply"),
@@ -325,12 +470,13 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
         dialog:onShowKeyboard()
     end
     local function resolve()
+        comment.used = true
         UIManager:show(ConfirmBox:new{
             text = _("Resolve this comment on Overleaf? It then disappears from the open comments, for your collaborators too."),
             ok_text = _("Resolve"),
             ok_callback = function()
                 act(_("Resolving…"), function(session)
-                    return session:resolveThread(project_id, comment.doc_id, comment.thread_id)
+                    return resolveThread(session, project_id, comment.thread_id, comment.doc_id)
                 end, function()
                     self:changeImported(project_id, comment.thread_id, function(item, notes) notes.remove(item) end)
                     if on_resolved then on_resolved(comment) end
@@ -353,15 +499,34 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
     end
     if can_write then
         table.insert(row, { text = _("Reply"), callback = reply })
-        table.insert(row, { text = _("Resolve"), callback = resolve })
+        if not comment.resolved then
+            table.insert(row, { text = _("Resolve"), callback = resolve })
+        end
     end
     table.insert(row, { text = _("Close"), callback = function() UIManager:close(viewer) end })
 
+    local rows = { row }
+    if comment.edit then
+        table.insert(rows, 1, { {
+            text = _("Edit or delete my note"),
+            callback = function()
+                comment.used = true
+                UIManager:close(viewer)
+                comment.edit()
+            end,
+        } })
+    end
     viewer = TextViewer:new{
         title = comment.page and T(_("Comment · p. %1"), comment.page) or _("Comment"),
         text = table.concat(lines, "\n"),
-        buttons_table = { row },
+        buttons_table = rows,
     }
+    comment.viewer = viewer
+    local on_close_widget = viewer.onCloseWidget
+    viewer.onCloseWidget = function(...)
+        comment.viewer = nil
+        if on_close_widget then return on_close_widget(...) end
+    end
     UIManager:show(viewer)
 end
 

@@ -387,6 +387,57 @@ fb, log = fakeFeedback("one same words. two same words.")
 result = fb:replace("same words.", "other words.", { file = "main.tex", line = 1 }, nil, nil, { before = "words. two", after = "" })
 eq("context decides which", applied("one same words. two same words.", log.ops), "one same words. two other words.")
 
+local function page(text) local w = {}; for word in text:gmatch("%S+") do w[#w + 1] = { word = word, x0 = 0, y0 = 0, x1 = 1, y1 = 1 } end return w end
+
+-- Finding comments in a PDF: searched first, Overleaf asked about the rest
+local function located(source, quoted, texts, ask)
+    local first, last = source:find(quoted, 1, true)
+    local comment = { quoted = quoted, passage = Anchor.passage(source, first, last), doc_index = 1, offset = 0 }
+    local pdf = { pages = #texts, words = function(p) return page(texts[p]) end }
+    Comments.locate({ comment }, pdf, ask)
+    return comment
+end
+local src = "We follow \\citet{he} and train a \\emph{very big} model $x$ on the data. Then we train a small model on it."
+local asked = 0
+local function ask() asked = asked + 1; return 2, { { x = 5, y = 5, w = 9, h = 9 } } end
+local pages = { "Title and abstract of it", "We follow He et al. and train a very big model x on the data. Then we train a small model on it." }
+local c = located(src, "\\emph{very big} model", pages, ask)
+eq("searched first", c.page .. " " .. c.text .. " " .. asked, "2 very big model 0")
+eq("the right one of two", located(src, "small model", pages, ask).text, "small model")
+eq("on two pages: not guessed", located(src, "small model", { pages[2], pages[2] }).page, nil)
+eq("formula: between the words around it", located(src, "$x$", pages, ask).text, "x")
+eq("citation", located(src, "\\citet{he}", { pages[1], "In this work we always follow He et al. and train a very big model x on the data." }, ask).text, "He et al.")
+local cited = "Residual networks are easy to train \\citep{he} and they win every contest we know of."
+local in_pdf = { "Residual networks are easy to train [12, 41] and they win every contest we know of." }
+eq("citation between words", located(cited, "\\citep{he}", in_pdf).text, "[12, 41]")
+eq("words with a citation", located(cited, "train \\citep{he}", in_pdf).text, "train [12, 41]")
+eq("citation the PDF does not show", located(cited, "\\citep{he}", { "Residual networks are easy to train and they win every contest we know of." }).page, nil)
+eq("Overleaf not asked for these", asked, 0)
+c = located(src, "small model", { pages[1], "Everything here was rewritten since then" }, ask)
+eq("rewritten: marked approximate", c.approximate, true)
+asked = 0
+local gone = function() asked = asked + 1; return nil, "gone", 404 end
+local two = {}
+for i = 1, 2 do two[i] = { quoted = "$y$", passage = nil, doc_index = 1, offset = i } end
+Comments.locate(two, { pages = 1, words = function() return page("a b") end }, gone)
+eq("compile discarded: asked once", asked, 1)
+
+-- What reads differently in the PDF, or is not there
+local function placed(source, quoted, ...) return located(source, quoted, { ... }).text end
+eq("accents", placed([[This was shown by Schr\"odinger and Fran\c{c}ois in one paper long ago.]], [[Schr\"odinger]], "This was shown by Schrödinger and François in one paper long ago."), "Schrödinger")
+eq("split word", placed([[We tune every hyper\-parameter of the model by hand here.]], [[hyper\-parameter]], "We tune every hyper- parameter of the model by hand here."), "hyper- parameter")
+eq("hidden note inside", placed([[All results are strong \note{Bob: are they really that strong?} and stable over many runs.]], [[strong \note{Bob: are they really that strong?} and stable]], "All results are strong and stable over many runs."), "strong and stable")
+local noted = [[This claim is well known.\footnote{See the older books for a proof.} It also holds in general for all cases.]]
+eq("across a footnote", placed(noted, [[known.\footnote{See the older books for a proof.} It also]], "This claim is well known.1 It also holds in general for all cases. 1See the older books for a proof."), "known.1 It also")
+eq("inside a footnote", placed(noted, "older books", "This claim is well known.1 It also holds in general for all cases. 1See the older books for a proof."), "older books")
+local figure = "The sentence starts right here\n\\begin{figure}\\caption{Overview of our big method with all of its many parts.}\\end{figure}\nand goes on after the picture was placed."
+eq("figure in the source", placed(figure, figure:match("right.*goes on"), "The sentence starts right here and goes on after the picture was placed. Figure 1: Overview of our big method with all of its many parts."), "right here and goes on")
+eq("figure in the PDF", placed("The sentence starts right here and goes on after the picture was placed.", "right here and goes on after", "The sentence starts right here Figure 1: Overview of our big method with all of its many parts. and goes on after the picture was placed."):match("^right here Figure.*goes on after$") ~= nil, true)
+eq("figure is no context", placed("We compare it with the small one.\n\\begin{figure}\\caption{Overview of our big method with all of its many parts.}\\end{figure}\n", "small one", "Overview of our big method with all of its many parts. We compare it with the small one."), "small one.")
+c = located("Our long sentence begins on one page and it ends on the next page of the paper.", "one page and it ends on", { "Our long sentence begins on one page and", "it ends on the next page of the paper." })
+eq("across pages: marked on the first", c.page .. " " .. c.text, "1 one page and")
+eq("not in this PDF", placed("Our old text is here. This whole new sentence was only added yesterday evening. Then more old text.", "only added yesterday", "Our old text is here. Then more old text."), nil)
+
 -- Several files: reading each one once, and asking for the SyncTeX line only when needed
 local function fakeProject(files)
     local feedback, log = fakeFeedback("")
@@ -530,6 +581,31 @@ eq("installed again", install(), true)
 tree[#tree + 1] = { type = "blob", path = "overleaf.koplugin/../evil.lua", size = 1, sha = "x" }
 eq("no files outside the folder", install(), nil)
 os.execute("rm -r " .. root)
+
+-- Text without plain a-z words, and where a passage ends in the PDF.
+do
+    local function both(name, source, passage, pdf, expected)
+        local first, last = source:find(passage, 1, true)
+        local m = Anchor.find(source, expected, 1)
+        eq(name .. ": sent", m and source:sub(m.first, m.last), passage)
+        local words = {}
+        for word in pdf:gmatch("%S+") do words[#words + 1] = { word = word, x0 = 0, y0 = 0, x1 = 1, y1 = 1 } end
+        local page, from, to = Anchor.findPassage(Anchor.passage(source, first, last), 1,
+            function() return Anchor.wordsOf(words) end)
+        local shown = {}
+        for i = from or 1, page and to or 0 do shown[#shown + 1] = words[i].word end
+        eq(name .. ": imported", table.concat(shown, " "), expected)
+    end
+    both("verb", "Please call \\verb|a{b$c%d| now and then go on.", "call \\verb|a{b$c%d| now",
+        "Please call a{b$c%d now and then go on.", "call a{b$c%d now")
+    both("Chinese, a word per character", "我们提出了一种新的方法来解决问题", "新的方法",
+        "我 们 提 出 了 一 种 新 的 方 法 来 解 决 问 题", "新 的 方 法")
+    both("Cyrillic capitals", "Здесь \\textsc{Быстрая} модель учится хорошо сегодня.", "модель учится",
+        "ЗДЕСЬ БЫСТРАЯ МОДЕЛЬ УЧИТСЯ ХОРОШО СЕГОДНЯ.", "МОДЕЛЬ УЧИТСЯ")
+    both("reference before a heading", "This is explained in Section~\\ref{a}.\n\\section{Results of the test}\nHere they are.",
+        "explained in Section~\\ref{a}", "This is explained in Section 5.2. 5.3 Results of the test Here they are.",
+        "explained in Section 5.2.")
+end
 
 print(string.format("%d checks, %d failed", count, failures))
 os.exit(failures == 0 and 0 or 1)

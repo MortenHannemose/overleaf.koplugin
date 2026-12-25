@@ -92,10 +92,13 @@ default `Overleaf/` in your home folder).
 
 **Update this PDF** downloads the latest version from inside the reader.
 Because highlights are stored as positions on the page, they would sit on
-the wrong text in a changed PDF, so updating:
+the wrong text in a changed PDF, so updating offers to send unsent notes first
+and takes everything that is already on Overleaf off the PDF. The new PDF is
+then either:
 
-- offers to send unsent notes first,
-- removes highlights that were already sent to Overleaf.
+- **clean** (the default), or
+- **the same as Overleaf**, with all open comments, yours included, when
+  **Settings → Import Overleaf comments when downloading a PDF** is on.
 
 **Settings → Main LaTeX file** (while the PDF is open) chooses which `.tex` file the reader builds, for
 example a single-column version that reads better on a small screen. By
@@ -139,6 +142,12 @@ Overleaf is changed to match: the note gets a line under it again until the
 change is sent. This works for comments only; changing the replacement of a
 sent suggested edit does not change it on Overleaf.
 
+Tapping any comment that is on Overleaf shows its thread, whether you or
+someone else wrote it, and looks for new replies in the background when Wi-Fi
+is on. On your own comments, **Edit or delete my note** opens KOReader's own
+window. If you remove a note that is on Overleaf, the plugin asks whether
+to resolve the comment there too; without a connection it is only removed here.
+
 Each note is placed in the LaTeX source like this:
 
 1. Overleaf's SyncTeX tells the plugin which file and line the highlight came from.
@@ -181,17 +190,19 @@ words; you can also reply or resolve. If a reply cannot be sent, its text stays
 in the dialog so you can try again. Overleaf shows comments only to
 collaborators, so this and **Comments → Import Overleaf comments to PDF** need your account.
 
-**Comments → Import Overleaf comments to PDF** downloads collaborators' open comments and shows them on the PDF itself,
+**Comments → Import Overleaf comments to PDF** downloads all open comments, yours included, and shows them on the PDF itself,
 as normal highlighted notes; tap one to read the thread, reply or resolve it. To fetch them
 every time a PDF is downloaded or updated, turn on **Settings → Import Overleaf
 comments when downloading a PDF**. Fetching reads the LaTeX files that have
-comments and asks Overleaf where each comment is in the PDF. The message
+comments. The plugin then searches the PDF for each one, and asks Overleaf
+only about those it does not find. The message
 shows how far it has come; tap it to stop
-(a new PDF is still kept). Comments whose text cannot be found on the page
-(for example in a formula, figure or reference, or text changed since this
-PDF) are left out; they are still listed under **List comments**. Comments
-shown this way are never sent back or exported, and deleting one on the
-reader only hides it until the next fetch.
+(a new PDF is still kept). When the words are not found (for example in a
+formula), the area Overleaf gives for that line is highlighted instead, and
+the thread says so. Comments without any place in this PDF are left out; they
+are still listed under **List comments**. Comments
+shown this way are never sent back or exported. Deleting one on the reader asks
+whether to resolve it on Overleaf too; otherwise it returns with the next fetch.
 
 ## Gestures
 
