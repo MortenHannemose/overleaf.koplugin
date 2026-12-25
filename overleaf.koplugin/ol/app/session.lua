@@ -277,19 +277,18 @@ end
 --- Runs action(session) in a subprocess, on a copy of the session, as the
 -- two must not share its connection. Returns the answer as text, for adopt().
 local function runApart(session, action)
-    local own = Session:new{ cookie = session.state.cookie, gclb = session.state.gclb }
-    own.csrf = session.csrf
+    local own = Session:new{ cookie = session.state.cookie, gclb = session.state.gclb, csrf = session.state.csrf }
     local result, err = action(own)
     return olutil.jsonEncode({ result = result, err = err, expired = own.expired == true,
-        cookie = own.state.cookie, gclb = own.state.gclb })
+        cookie = own.state.cookie, gclb = own.state.gclb, csrf = own.state.csrf })
 end
 
 --- Takes over what happened to the session's copy in runApart().
 local function adopt(session, answer)
     if not (answer.result or answer.expired) then return end
     local state = session.state
-    if answer.cookie ~= state.cookie or answer.gclb ~= state.gclb then
-        state.cookie, state.gclb = answer.cookie, answer.gclb
+    if answer.cookie ~= state.cookie or answer.gclb ~= state.gclb or answer.csrf ~= state.csrf then
+        state.cookie, state.gclb, state.csrf = answer.cookie, answer.gclb, answer.csrf
         session.changed = true
     end
     session.expired = answer.expired or nil

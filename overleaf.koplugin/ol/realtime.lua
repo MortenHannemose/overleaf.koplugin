@@ -40,6 +40,17 @@ local function splitPackets(body)
 end
 Realtime._splitPackets = splitPackets
 
+--- The other way around: several packets as the body of one request.
+local function joinPackets(packets)
+    if #packets == 1 then return packets[1] end
+    local parts = {}
+    for i, packet in ipairs(packets) do
+        parts[i] = FRAME_MARKER .. util.utf16Length(packet) .. FRAME_MARKER .. packet
+    end
+    return table.concat(parts)
+end
+Realtime._joinPackets = joinPackets
+
 --- Opens the channel for one project and waits until Overleaf has sent the
 -- project description.
 -- @return connection, or nil + error message
@@ -139,41 +150,59 @@ function Realtime:send(packet)
     return true
 end
 
---- Calls a remote function and waits for its answer.
--- @return the answer's argument list (without the leading error slot),
---   or nil + error message
-function Realtime:call(name, args)
-    local id = self.next_ack_id
-    self.next_ack_id = id + 1
-    local packet = "5:" .. id .. "+::" .. util.jsonEncode({ name = name, args = args })
-    local ok, err = self:send(packet)
+--- Calls a remote function once for each list of arguments, all in one
+-- request, and waits for the answers.
+-- @param progress optional function(number of answers so far), called while
+--   waiting; returning false cancels
+-- @return list of the answers' argument lists (without the leading error
+--   slot), or nil + error message
+function Realtime:callAll(name, calls, progress)
+    local packets, ids = {}, {}
+    for i, args in ipairs(calls) do
+        ids[i] = self.next_ack_id
+        self.next_ack_id = ids[i] + 1
+        packets[i] = "5:" .. ids[i] .. "+::" .. util.jsonEncode({ name = name, args = args })
+    end
+    if #packets == 0 then return {} end
+    local ok, err = self:send(joinPackets(packets))
     if not ok then return nil, err end
 
+    local answers, count = {}, 0
     local deadline = os.time() + 45
-    while not self.acks[id] do
+    while true do
+        for i, id in ipairs(ids) do
+            local answer = self.acks[id]
+            if answer then
+                self.acks[id] = nil
+                local remote_error = answer[1]
+                if not util.isNull(remote_error) then
+                    local message = type(remote_error) == "table" and remote_error.message or remote_error
+                    return nil, "Overleaf rejected the request: " .. tostring(message)
+                end
+                table.remove(answer, 1)
+                answers[i], count = answer, count + 1
+                deadline = os.time() + 45
+            end
+        end
+        if count == #calls then return answers end
+        if progress and progress(count) == false then return nil, "cancelled" end
         if os.time() > deadline then
             return nil, "Overleaf did not answer in time"
         end
         ok, err = self:poll()
         if not ok then return nil, err end
     end
-    local answer = self.acks[id]
-    self.acks[id] = nil
-    local remote_error = answer[1]
-    if not util.isNull(remote_error) then
-        local message = type(remote_error) == "table" and remote_error.message or remote_error
-        return nil, "Overleaf rejected the request: " .. tostring(message)
-    end
-    table.remove(answer, 1)
-    return answer
 end
 
---- Fetches the current text of a document. (There is no need to tell Overleaf
--- when done with it: its server ignores "leaveDoc".)
--- @return { text = string (lines joined by "\n"), version = number, ranges = table }
-function Realtime:joinDoc(doc_id)
-    local answer, err = self:call("joinDoc", { doc_id, { encodeRanges = true } })
-    if not answer then return nil, err end
+--- Calls a remote function and waits for its answer, see callAll().
+function Realtime:call(name, args)
+    local answers, err = self:callAll(name, { args })
+    if not answers then return nil, err end
+    return answers[1]
+end
+
+--- What joinDocs() returns for one document.
+local function joinedDoc(answer)
     local lines, version, ranges = answer[1], answer[2], answer[4]
     if type(lines) ~= "table" or type(version) ~= "number" then
         return nil, "unexpected document format from Overleaf"
@@ -186,6 +215,31 @@ function Realtime:joinDoc(doc_id)
         version = version,
         ranges = type(ranges) == "table" and ranges or {},
     }
+end
+
+--- Fetches the current text of some documents, all at once. (There is no need
+-- to tell Overleaf when done with them: its server ignores "leaveDoc".)
+-- @param progress optional, see callAll()
+-- @return list of { text = string (lines joined by "\n"), version = number,
+--   ranges = table }, or nil + error message
+function Realtime:joinDocs(doc_ids, progress)
+    local calls = {}
+    for i, doc_id in ipairs(doc_ids) do calls[i] = { doc_id, { encodeRanges = true } } end
+    local answers, err = self:callAll("joinDoc", calls, progress)
+    if not answers then return nil, err end
+    local docs = {}
+    for i, answer in ipairs(answers) do
+        docs[i], err = joinedDoc(answer)
+        if not docs[i] then return nil, err end
+    end
+    return docs
+end
+
+--- Fetches the current text of one document, see joinDocs().
+function Realtime:joinDoc(doc_id)
+    local docs, err = self:joinDocs({ doc_id })
+    if not docs then return nil, err end
+    return docs[1]
 end
 
 --- Applies a change to a document.
@@ -245,7 +299,7 @@ end
 
 function Realtime:close()
     if not self.closed then
-        self:send("0::")
+        self.session:sendAndLeave(self.url .. "&t=" .. os.time(), "0::")
         self.closed = true
     end
 end

@@ -24,16 +24,17 @@ local has_socketutil, socketutil = pcall(require, "socketutil")
 local Session = {}
 Session.__index = Session
 
---- @param state table persisted between runs: { cookie = "<value>", gclb = "<value>" }
+--- @param state table persisted between runs: { cookie = "<value>", gclb = "<value>",
+--   csrf = the token that writes need, valid as long as the cookie is }
 --   An empty table gives a fresh anonymous session.
 function Session:new(state)
     local o = setmetatable({}, self)
     o.state = state or {}
     o.base_url = BASE_URL
     o.changed = false -- set when the state table needs saving again
-    -- Set later: csrf (token for writes), expired (Overleaf ended the
-    -- login), connection, reused and answered (see keptConnection()), and
-    -- pause, an optional function called before each request.
+    -- Set later: expired (Overleaf ended the login), connection, reused and
+    -- answered (see keptConnection()), and pause, an optional function called
+    -- before each request.
     return o
 end
 
@@ -105,6 +106,27 @@ function Session:closeConnection()
     self.connection = nil
 end
 
+--- Sends a last request without waiting for the answer, and closes the
+-- connection. Without a connection there is nobody to tell: Overleaf notices
+-- by itself after a while.
+function Session:sendAndLeave(path, body)
+    local conn = self.connection
+    if not conn then return end
+    local lines = {
+        "POST " .. path .. " HTTP/1.1",
+        "Host: " .. self.base_url:gsub("^%a+://", ""),
+        "User-Agent: " .. USER_AGENT,
+        "Content-Type: text/plain;charset=UTF-8",
+        "Content-Length: " .. #body,
+        "Connection: close",
+    }
+    local cookies = self:cookieHeader()
+    if cookies then lines[#lines + 1] = "Cookie: " .. cookies end
+    if self.state.csrf then lines[#lines + 1] = "X-Csrf-Token: " .. self.state.csrf end
+    pcall(function() conn:send(table.concat(lines, "\r\n") .. "\r\n\r\n" .. body) end)
+    self:closeConnection()
+end
+
 --- Whether a URL is on Overleaf itself, so the session's cookies belong there.
 function Session:isOwnSite(url)
     return url:sub(1, #self.base_url + 1) == self.base_url .. "/"
@@ -171,8 +193,8 @@ function Session:request(method, url, opts)
     end
     if method ~= "GET" then
         headers["Content-Length"] = tostring(body and #body or 0)
-        if self.csrf then
-            headers["X-Csrf-Token"] = self.csrf
+        if self.state.csrf then
+            headers["X-Csrf-Token"] = self.state.csrf
         end
     end
 
@@ -263,12 +285,13 @@ function Session:refreshCsrf()
     if code ~= 200 or body == "" or #body > 200 then
         return nil, code and ("could not get a request token (HTTP " .. code .. ")") or body
     end
-    self.csrf = body
+    self.state.csrf = body
+    self.changed = true
     return true
 end
 
 function Session:ensureCsrf()
-    if self.csrf then return true end
+    if self.state.csrf then return true end
     return self:refreshCsrf()
 end
 

@@ -23,8 +23,8 @@ local function lineAndColumn(text, offset)
 end
 Comments._lineAndColumn = lineAndColumn
 
---- @param progress optional function(kind, step, total) called before each
---   file is read, with kind "file"; returning false cancels
+--- @param progress optional function(kind, step, total) called while
+--   the files are read, with kind "file"; returning false cancels
 -- @return list of { thread_id, doc_id, file, line, quoted, thread, passage },
 --   sorted by position in the source, or nil + message
 function Comments.load(session, project_id, progress)
@@ -55,18 +55,16 @@ function Comments.load(session, project_id, progress)
         docs = wanted
     end
 
+    local ids = {}
+    for i, doc in ipairs(docs) do ids[i] = doc.id end
+    local texts
+    texts, err = channel:joinDocs(ids, function(count) return progress("file", count + 1, #docs) end)
+    channel:close()
+    if not texts then return nil, err end
+
     local list = {}
     for doc_index, doc in ipairs(docs) do
-        if not progress("file", doc_index, #docs) then
-            channel:close()
-            return nil, "cancelled"
-        end
-        local joined
-        joined, err = channel:joinDoc(doc.id)
-        if not joined then
-            channel:close()
-            return nil, err
-        end
+        local joined = texts[doc_index]
         for _, comment in ipairs(joined.ranges.comments or {}) do
             local op = comment.op or {}
             local thread = op.t and threads[op.t]
@@ -89,7 +87,6 @@ function Comments.load(session, project_id, progress)
             end
         end
     end
-    channel:close()
 
     Comments.sort(list)
     return list

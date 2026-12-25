@@ -607,5 +607,47 @@ do
         "explained in Section 5.2.")
 end
 
+-- Several documents in one request, answered in any order
+do
+    local posted, polls, left = {}, {}, nil
+    local function open(...)
+        polls, posted = { ... }, {}
+        return setmetatable({ acks = {}, url = "/x?a", next_ack_id = 1, session = {
+            request = function(_s, method, _u, opts)
+                if method == "POST" then posted[#posted + 1] = opts.body return 200, "1" end
+                return 200, table.remove(polls, 1)
+            end,
+            sendAndLeave = function(_s, _path, body) left = body end,
+        } }, Realtime)
+    end
+    local function ack(id, text) return "6:::" .. id .. '+[null,["' .. text .. '"],1,[],{}]' end
+    local rt = open(Realtime._joinPackets({ ack(2, "b"), "2::" }), ack(1, "a"))
+    local seen = {}
+    local got = rt:joinDocs({ "d1", "d2" }, function(count) seen[#seen + 1] = count end)
+    eq("documents in the order asked for", got[1].text .. got[2].text, "ab")
+    eq("asked for in one request", #Realtime._splitPackets(posted[1]), 2)
+    eq("progress", table.concat(seen, " "), "0 1")
+    eq("nothing to ask", #open():joinDocs({}), 0)
+    local _none, why = open(ack(1, "a")):joinDocs({ "d1", "d2" }, function(count) return count < 1 end)
+    eq("cancelled", why, "cancelled")
+    _none, why = open('6:::1+[{"message":"no"}]'):joinDocs({ "d1", "d2" })
+    eq("one refused", why, "Overleaf rejected the request: no")
+    rt:close(); eq("says goodbye", left, "0::")
+end
+
+-- The token for writes is kept, and replaced when Overleaf rejects it
+do
+    local session, asked = require("ol/client"):new({ csrf = "old" }), {}
+    session.request = function(self, _m, url)
+        asked[#asked + 1] = url
+        if url == "/dev/csrf" then return 200, "new" end
+        return self.state.csrf == "new" and 200 or 403, "{}"
+    end
+    eq("write with a rejected token", session:write("POST", "/w", {}) ~= nil, true)
+    eq("asked for a new one", table.concat(asked, " "), "/w /dev/csrf /w")
+    eq("and keeps it", session.state.csrf .. tostring(session.changed), "newtrue")
+    asked = {}; session:write("POST", "/w", {}); eq("no asking first", #asked, 1)
+end
+
 print(string.format("%d checks, %d failed", count, failures))
 os.exit(failures == 0 and 0 or 1)
