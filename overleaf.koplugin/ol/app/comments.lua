@@ -19,7 +19,6 @@ local Comments = require("ol/comments")
 local Notes = require("ol/notes")
 
 local Widgets = require("ol/app/widgets")
-local commentProgress = Widgets.commentProgress
 local notify = Widgets.notify
 local pageWords = Widgets.pageWords
 local showMenu = Widgets.showMenu
@@ -129,12 +128,25 @@ end
 --   about comments that searching does not find
 -- @return true, or nil when the user stopped it
 function Overleaf:locateComments(session, project_id, list, document, compiled)
-    return Comments.locate(list, {
+    local show, close = self:stoppableProgress()
+    local done = Comments.locate(list, {
         pages = document:getPageCount(),
         words = function(page) return pageWords(document, page) end,
     }, compiled and function(comment)
         return session:sourceToPdf(project_id, comment.file, comment.line, comment.column, compiled)
-    end, commentProgress)
+    end, function(_kind, step, total)
+        return show(T(_("Finding comment %1 of %2 in the PDF…"), step, total))
+    end)
+    close()
+    return done
+end
+
+--- Comments.load() with a Stop button.
+-- @return list, or nil + message ("cancelled" when stopped)
+function Overleaf:fetchComments(session, project_id)
+    return self:runStoppable(session, _("Getting comments…"), function(own)
+        return Comments.load(own, project_id)
+    end)
 end
 
 --- Loads a project's open comments inside runOnline(), telling the user
@@ -148,7 +160,7 @@ function Overleaf:loadComments(project_id, document, compiled, retry)
     local message = link and _("Overleaf shows comments only to collaborators, not through a view-only sharing link.")
         or _("Could not load comments: %1")
     local list = self:try(session, key, message, function()
-        local loaded, err = Comments.load(session, project_id, commentProgress)
+        local loaded, err = self:fetchComments(session, project_id)
         if loaded and document and not self:locateComments(session, project_id, loaded, document, compiled) then
             return nil, "cancelled"
         end
@@ -530,13 +542,17 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
         dialog = InputDialog:new{
             title = _("Reply"),
             allow_newline = true,
+            text_height = Widgets.commentHeight(),
             buttons = { {
                 { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
                 {
                     text = _("Send"),
                     callback = function()
                         local text = dialog:getInputText()
-                        if text == "" then return end
+                        if not text:match("%S") then
+                            UIManager:close(dialog)
+                            return
+                        end
                         -- The dialog stays until the reply is sent, so the
                         -- text is not lost when that fails.
                         dialog:onCloseKeyboard()

@@ -16,13 +16,11 @@ local ffiutil = require("ffi/util")
 local T = ffiutil.template
 local _ = require("gettext")
 local N_ = _.ngettext
-local Comments = require("ol/comments")
 local Notes = require("ol/notes")
 local Realtime = require("ol/realtime")
 local olutil = require("ol/util")
 
 local Widgets = require("ol/app/widgets")
-local commentProgress = Widgets.commentProgress
 local failed = Widgets.failed
 local notify = Widgets.notify
 local showMenu = Widgets.showMenu
@@ -41,8 +39,10 @@ function Overleaf:showProjects()
         })
         return
     end
-    if not (self:read("account") and NetworkMgr:isOnline()) then
+    if not self:read("account") then
         self:showProjectMenu()
+    elseif not NetworkMgr:isOnline() then
+        self:showProjectMenu(_("Overleaf projects (offline)"))
     elseif self:read("listing") then
         self:refreshProjects(self:showProjectMenu(_("Overleaf projects (refreshing…)")))
     else
@@ -240,25 +240,32 @@ function Overleaf:chooseMainFile(project_id)
         local root_id, docs = channel:rootDocId(), channel:docs()
         channel:close()
 
+        local root
+        for _i, doc in ipairs(docs) do
+            if doc.id == root_id then root = doc.path end
+        end
+        local current = self:mainFile(project_id)
+        if current == root then current = nil end
+
         local menu
         local function choose(main_file)
             UIManager:close(menu)
+            if main_file == current then return end
             local projects = self:read("projects")
             projects[project_id].main_file = main_file
             self:save("projects", projects)
             self:download(project_id)
         end
         local items = { {
-            text = _("As on Overleaf"),
-            mandatory = not self:mainFile(project_id) and "✓" or nil,
+            text = root and T(_("As on Overleaf (%1)"), root) or _("As on Overleaf"),
+            mandatory = not current and "✓" or nil,
             callback = function() choose(nil) end,
         } }
         for _i, doc in ipairs(docs) do
-            if doc.path:match("%.tex$") then
+            if doc.path:match("%.tex$") and doc.path ~= root then
                 table.insert(items, {
                     text = doc.path,
-                    mandatory = (doc.path == self:mainFile(project_id) and "✓")
-                        or (doc.id == root_id and _("Overleaf's")) or nil,
+                    mandatory = doc.path == current and "✓" or nil,
                     callback = function() choose(doc.path) end,
                 })
             end
@@ -413,7 +420,7 @@ function Overleaf:download(project_id, name, skip_check)
         local wanted = self:read("auto_comments") == true
         if wanted then
             -- Cancelling skips the comments but keeps the new PDF.
-            comments = Comments.load(session, project_id, commentProgress)
+            comments = self:fetchComments(session, project_id)
             local document = comments and require("document/documentregistry"):openDocument(temp)
             if document then
                 if not self:locateComments(session, project_id, comments, document, compiled) then comments = nil end

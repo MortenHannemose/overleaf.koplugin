@@ -177,7 +177,7 @@ your own sent comments and for those of others.
   at the top, marked "not found in PDF". At the end are those on text that has
   been deleted on Overleaf.
 - **Comments → Import Overleaf comments to PDF** puts them on the PDF as notes. In
-  projects with many comments this can take a while; tap the message to stop.
+  projects with many comments this can take a while; you can stop it.
 
 Overleaf shows comments only to collaborators, so this needs your account.
 

@@ -44,7 +44,7 @@ local mods = {
  ["ui/widget/textviewer"]=widget("viewer"),
  ["ui/widget/notification"]={ notify=function(_,text) shown[#shown+1]={kind="brief",text=text} end },
  ["document/documentregistry"]={ openDocument=function() return new_pdf end },
- ["ui/widget/inputdialog"]={ new=function(_,o) o.kind="input"; o.onShowKeyboard=function() end; o.onCloseKeyboard=function() end; o.getInputText=function() return o.typed end; return o end }, datastorage={ getSettingsDir=function() return "." end },
+ ["ui/widget/inputdialog"]={ input_face={size=20}, new=function(_,o) o.kind="input"; o.onShowKeyboard=function() end; o.onCloseKeyboard=function() end; o.getInputText=function() return o.typed end; return o end }, datastorage={ getSettingsDir=function() return "." end },
  ["ol/pairing"]={ share=function(_,_t,_text,_f,remark) shown[#shown+1]={kind="share",text=remark} return true end },
  ["apps/filemanager/filemanagerutil"]={ abbreviate=function(x) return x end },
  ["libs/libkoreader-lfs"]={ attributes=function() return "file" end },
@@ -447,7 +447,7 @@ check("then uses it", hintFor(spot).line==7 and compiles==1)
 p=fresh(); pcall(p.suggestEdit, p, {}, "word")
 check("suggest edit says login ended", last().kind=="input" and last().description:find("login has ended",1,true))
 p=fresh(); online=false; pcall(p.suggestEdit, p, {}, "word"); online=true
-check("suggest edit says no wifi", last().kind=="input" and last().description:find("no Wi-Fi",1,true))
+check("suggest edit says no wifi", last().kind=="input" and last().description:find("Wi-Fi is off",1,true))
 p=fresh{reply="offline"}; pcall(p.suggestEdit, p, {}, "word")
 check("suggest edit gives other reason", last().kind=="input" and last().description:find("no channel",1,true))
 local dir=os.tmpname(); os.remove(dir); os.execute("mkdir "..dir)
@@ -456,4 +456,27 @@ check("export says login ended", last().kind=="share" and last().text:find("logi
 online=false; p:exportNotes("p"); online=true
 check("export says no wifi", last().kind=="share" and last().text:find("no Wi-Fi",1,true))
 os.remove(dir.."/n - notes.txt"); os.remove(dir)
+-- Offline, the project list says so
+p=fresh(); store.listing={{id="p",name="n",updated="old"}}; online=false; p:showProjects(); online=true
+check("offline list says so", last().kind=="menu" and last().text:find("(offline)",1,true))
+-- Choosing the main file
+local connect=mods["ol/realtime"].connect
+mods["ol/realtime"].connect=function() return {rootDocId=function() return "a" end,close=function() end,
+  docs=function() return {{id="a",path="main.tex"},{id="b",path="other.tex"},{id="c",path="x.bib"}} end} end
+local compiled
+local function choosing(main_file) p=fresh{reply="ok"}; store.projects.p.main_file=main_file; compiled=0
+  p.download=function() compiled=compiled+1 end; p:chooseMainFile("p"); return last().item_table end
+local files=choosing(); check("main file listed once", #files==2 and files[1].text=="As on Overleaf (main.tex)" and files[2].text=="other.tex")
+files[1].callback(); check("same main file: nothing", compiled==0)
+files=choosing(); files[2].callback(); check("other main file: downloads", compiled==1 and store.projects.p.main_file=="other.tex")
+files=choosing("other.tex"); check("ticks the chosen one", files[2].mandatory=="✓" and not files[1].mandatory)
+files[2].callback(); check("chosen again: nothing", compiled==0)
+files[1].callback(); check("back to Overleaf's", compiled==1 and store.projects.p.main_file==nil)
+files=choosing("main.tex"); check("chosen the same as Overleaf's", files[1].mandatory=="✓")
+mods["ol/realtime"].connect=connect
+-- A long job here can be stopped
+p=fresh(); local steps=0
+coroutine.wrap(function() local show,close=p:stoppableProgress()
+  check("goes on", show("one")==true); last().buttons[1][1].callback(); check("stops", show("two")==false); close(); steps=1 end)()
+check("stopped, and closed", steps==1 and last().is_closed)
 print(n.." checks, "..fails.." failed"); os.exit(fails==0 and 0 or 1)

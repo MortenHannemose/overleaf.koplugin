@@ -128,7 +128,7 @@ end
 
 --- Runs a network job with progress messages. Inside `job`, call
 -- progress(text, fast) between steps; fast for a quick e-ink refresh. Only
--- getting comments (see commentProgress) and runStoppable() can be stopped.
+-- runStoppable() and stoppableProgress() can be stopped.
 function Overleaf:runOnline(job)
     self:finishBackground()
     if self.busy then
@@ -142,8 +142,6 @@ function Overleaf:runOnline(job)
         if self.busy then return end
         self.busy = true
         Trapper:wrap(function()
-            -- Shown when the comment progress message is tapped.
-            Trapper:setPausedText(_("Stop now?"), _("Stop"), _("Keep going"))
             local function progress(text, fast)
                 Trapper:info(text, fast, true) -- true: tapping does nothing
             end
@@ -299,23 +297,58 @@ local function adopt(session, answer)
     session.expired = answer.expired or nil
 end
 
+--- A message with a Stop button, which is the only way to close it.
+local function stopDialog(text, on_stop)
+    return ButtonDialog:new{
+        title = text,
+        title_align = "center",
+        dismissable = false,
+        buttons = { { { text = _("Stop"), callback = on_stop } } },
+    }
+end
+
+--- Such a message for a long job here, inside runOnline().
+-- @return show(text), to call often: it shows the text at most once a second,
+--   as that takes time, and returns false once stopped; and close()
+function Overleaf:stoppableProgress()
+    local co = coroutine.running()
+    local dialog, stopped, shown_at
+    local function close()
+        if dialog then UIManager:close(dialog) end
+        dialog = nil
+    end
+    local function show(text)
+        if stopped or shown_at == os.time() then return not stopped end
+        shown_at = os.time()
+        Trapper:clear()
+        close()
+        dialog = stopDialog(text, function() stopped = true end)
+        UIManager:show(dialog)
+        UIManager:forceRePaint()
+        -- Let KOReader handle a tap on Stop before going on.
+        local handled, waiting = false, false
+        UIManager:scheduleIn(0.1, function()
+            handled = true
+            if waiting then coroutine.resume(co) end
+        end)
+        if not handled then
+            waiting = true
+            coroutine.yield()
+        end
+        return not stopped
+    end
+    return show, close
+end
+
 --- Runs action(session) inside runOnline(), with a message that has a Stop button.
 -- @return what action returned, or nil + message ("cancelled" when stopped)
 function Overleaf:runStoppable(session, text, action)
     Trapper:clear()
     local dialog, stopped
-    dialog = ButtonDialog:new{
-        title = text,
-        title_align = "center",
-        dismissable = false, -- only by the button
-        buttons = { { {
-            text = _("Stop"),
-            callback = function()
-                stopped = true
-                dialog.dismiss_callback() -- set by Trapper
-            end,
-        } } },
-    }
+    dialog = stopDialog(text, function()
+        stopped = true
+        dialog.dismiss_callback() -- set by Trapper
+    end)
     UIManager:show(dialog)
     UIManager:forceRePaint()
     local completed, output = Trapper:dismissableRunInSubprocess(function()

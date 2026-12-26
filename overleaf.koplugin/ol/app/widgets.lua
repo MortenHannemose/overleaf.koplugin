@@ -4,9 +4,9 @@ Small UI helpers for the plugin.
 
 local ConfirmBox = require("ui/widget/confirmbox")
 local InfoMessage = require("ui/widget/infomessage")
+local InputDialog = require("ui/widget/inputdialog")
 local Menu = require("ui/widget/menu")
 local TextViewer = require("ui/widget/textviewer")
-local Trapper = require("ui/trapper")
 local UIManager = require("ui/uimanager")
 local Screen = require("device").screen
 local T = require("ffi/util").template
@@ -77,17 +77,11 @@ function Widgets.nameNotes(notes)
     return table.concat(lines, "\n")
 end
 
---- Progress for Comments.load inside runOnline: the one step that can be
--- stopped. Returns false when the user tapped the message and chose Stop.
--- Shown at most once a second: drawing it takes longer than most steps.
-local last_progress
-function Widgets.commentProgress(kind, step, total)
-    if step > 1 and os.time() == last_progress then return true end
-    last_progress = os.time()
-    local text = kind == "file"
-        and T(_("Getting comments: reading file %1 of %2…"), step, total)
-        or T(_("Getting comments: finding comment %1 of %2 in the PDF…"), step, total)
-    return Trapper:info(text .. "\n\n" .. _("Tap to stop."), step > 1)
+--- The height for writing a comment: 4 lines, so that the page stays visible.
+-- @return nil for a longer text, which then gets the height it needs
+function Widgets.commentHeight(text)
+    if text and #text > 150 then return nil end
+    return 4 * math.floor(1.3 * InputDialog.input_face.size + 0.5) -- as TextBoxWidget
 end
 
 --- A window with a text, as high as the text needs. KOReader's own fills the

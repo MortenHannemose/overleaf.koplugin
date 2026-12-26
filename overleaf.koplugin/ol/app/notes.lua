@@ -421,8 +421,7 @@ function Overleaf:askForNote(title, text, on_done, on_delete, is_comment)
         title = title,
         input = text,
         allow_newline = true,
-        add_scroll_buttons = true,
-        use_available_height = true,
+        text_height = Widgets.commentHeight(text),
         buttons = { row },
     }
     UIManager:show(dialog)
@@ -525,7 +524,7 @@ function Overleaf:suggestEdit(highlight, selected)
     local session = self:accountSession()
     if not (project_id and session and NetworkMgr:isConnected()) then
         -- Without an account, editing the source is never possible: say nothing.
-        self:editSuggestion(highlight, selected, nil, session and _("there is no Wi-Fi connection"))
+        self:editSuggestion(highlight, selected, nil, session and _("Wi-Fi is off"))
         return
     end
     self:runOnline(function(progress)
@@ -593,7 +592,7 @@ function Overleaf:editSuggestion(highlight, selected, source, reason, item)
     dialog = InputDialog:new{
         title = source and _("Replace the LaTeX source with:") or _("Replace the selected text with:"),
         description = not source and reason
-            and T(_("This is the text as shown in the PDF, not its LaTeX source: %1."), reason) or nil,
+            and T(_("This is the text from the PDF, not the LaTeX source, because %1."), reason) or nil,
         input = item and item.overleaf_replacement or original,
         input_hint = _("Save it empty to suggest deleting the text."),
         allow_newline = source ~= nil,
