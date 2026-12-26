@@ -82,7 +82,7 @@ function Realtime:connect(session, project_id)
     local deadline = os.time() + 30
     while not o.project do
         if os.time() > deadline then
-            return nil, "Overleaf did not send the project in time"
+            return nil, "network error: no project in time"
         end
         local ok, err = o:poll()
         if not ok then return nil, err end
@@ -96,7 +96,7 @@ function Realtime:poll(timeout)
     if self.closed then
         return nil, self.close_reason or "the editing channel was closed"
     end
-    local code, body = self.session:request("GET", self.url .. "&t=" .. os.time(), { timeout = timeout or 40 })
+    local code, body = self.session:request("GET", self.url .. "&t=" .. os.time(), { timeout = timeout or self.session.timeout or 40 })
     if not code then return nil, body end
     if code ~= 200 then
         return nil, "the editing channel failed (HTTP " .. code .. ")"
@@ -194,7 +194,7 @@ function Realtime:callAll(name, calls, progress)
         if count == #calls then return answers end
         if progress then progress(count) end
         if os.time() > deadline then
-            return nil, "Overleaf did not answer in time"
+            return nil, "network error: no answer in time"
         end
         ok, err = self:poll()
         if not ok then return nil, err end
@@ -254,12 +254,12 @@ end
 -- @param ops list of operations: { p = offset, c = quoted, t = thread } for a
 --   comment, { p = offset, d = text } to delete, { p = offset, i = text } to insert.
 --   Offsets count UTF-16 code units from the start of the document.
--- @param tracked when true, the change is recorded as a tracked change that
---   collaborators can accept or reject
+-- @param tracked optional: records the change as a tracked change, which
+--   collaborators can accept or reject. 18 hex digits that its id starts with
 function Realtime:applyUpdate(doc_id, version, ops, tracked)
     local update = { doc = doc_id, op = ops, v = version }
     if tracked then
-        update.meta = { tc = util.randomHex(18) }
+        update.meta = { tc = tracked }
     end
     self.applied = nil
     local answer, err = self:call("applyOtUpdate", { doc_id, update })

@@ -228,6 +228,10 @@ eq("no change", del .. ins, "")
 
 off, del, ins = Anchor.minimalEdit("will recieve\nconfirmation", "will receive confirmation")
 eq("keeps line break off", off, 8); eq("keeps line break del", del, "ie"); eq("keeps line break ins", ins, "ei")
+off, del, ins = Anchor.minimalEdit("End. Start", "End.\n\nStart")
+eq("new paragraph", off .. "|" .. del .. "|" .. ins, "4| |\n\n")
+off, del, ins = Anchor.minimalEdit("End.\n\nStart", "End.\n \n\nStart now")
+eq("same paragraph break", off .. "|" .. del .. "|" .. ins, "11|| now")
 off, del, ins = Anchor.minimalEdit("a  b", "a b c")
 eq("append del", del, ""); eq("append ins", ins, " c"); eq("append off", off, 4)
 off, del, ins = Anchor.minimalEdit("one two three", "one three")
@@ -396,7 +400,7 @@ fb, log = fakeFeedback(tex)
 result = fb:replace("Intro.", "Start.")
 eq("plain text edit tracked", result.kind, "tracked"); eq("plain text edit", applied(tex, log.ops):sub(1, 6), "Start.")
 fb, log = fakeFeedback(tex)
-eq("no change", fb:replace("Intro.", "Intro.").kind, "tracked"); eq("no change sends nothing", log.ops, nil)
+eq("no change", fb:replace("Intro.", "Intro.").reason, "it changes nothing but spaces")
 fb, log = fakeFeedback("same words. same words.")
 eq("ambiguous without hint becomes comment", fb:replace("same words.", "other words.").kind, "comment")
 fb, log = fakeFeedback("same words. same words.")
@@ -488,11 +492,15 @@ eq("SyncTeX without an answer does not make it sure", fb:replace("same words.", 
 
 -- Kept connection: reuse, and sending again only when nothing was answered
 local scripts, made = {}, 0
+local certificate_name = "*.overleaf.com"
 local function fakeConnection()
     made = made + 1
     local script = table.remove(scripts, 1) or {}
     local conn = { sock = { close = function() end }, buffer = "", requests = 0 }
     function conn.connect() return 1 end
+    function conn.sock.getpeercertificate()
+        return { extensions = function() return { { dNSName = { certificate_name } } } end }
+    end
     function conn.settimeout() return 1 end
     function conn.close() return 1 end
     function conn:send(data)
@@ -549,6 +557,8 @@ results, connections = run({ { OK, { text = "HTTP/1.1 2", fail = "closed" } }, {
 eq("partial answer not sent again", results, "200:ok nil:network error: closed"); eq("partial answer one try", connections, 1)
 results, connections = run({ { OK, { fail = "timeout" } }, { OK } }, 2)
 eq("timeout not sent again", results, "200:ok nil:network error: timeout"); eq("timeout one try", connections, 1)
+results, connections = run({ { OK, { fail = "wantread" } }, { OK } }, 2) -- what a timeout is called on a secure connection
+eq("secure timeout not sent again", results, "200:ok nil:network error: wantread"); eq("secure timeout one try", connections, 1)
 results, connections = run({ { { fail = "closed" } }, { OK } }, 1)
 eq("new connection not sent again", results, "nil:network error: closed"); eq("new connection one try", connections, 1)
 local _r, _c, closing = run({ { "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok" } }, 1)
@@ -559,6 +569,13 @@ _r, _c, closing = run({ { "HTTP/1.1 200 OK\r\n\r\nok" } }, 1)
 eq("answer without a length not reused", _r .. " " .. tostring(closing.connection), "200:ok nil")
 _r, _c = run({ { "HTTP/1.1 204 No Content\r\n\r\n", OK } }, 2)
 eq("reused after an answer without a body", _r .. " " .. _c, "204: 200:ok 1")
+local ca_list = io.open("data/ca-bundle.crt") -- only there inside KOReader
+if ca_list then
+    ca_list:close()
+    certificate_name = "example.org"
+    eq("another site's certificate", run({ { OK } }, 1), "nil:network error: certificate is for another site")
+    certificate_name = "*.overleaf.com"
+end
 
 scripts = { { "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789" } }
 local counted = 0
@@ -666,6 +683,18 @@ do
     eq("not a collaborator's change", ok and #polls, 0)
     channel, ok = change("6:::1+[null]") -- then nothing: the connection fails
     eq("nothing said: taken as applied", ok and channel.no_verdicts, true)
+end
+
+-- Whether a certificate is for the site
+do
+    local isFor = require("ol/client")._isFor
+    local certificate = { extensions = function() return { ["2.5.29.17"] = { dNSName = { "overleaf.com", "*.overleaf.com" } } } end }
+    eq("its name", isFor(certificate, "overleaf.com"), true)
+    eq("wildcard", isFor(certificate, "www.overleaf.com"), true)
+    eq("wildcard: one level", isFor(certificate, "a.b.overleaf.com"), false)
+    eq("another site", isFor(certificate, "overleaf.com.example.org"), false)
+    eq("similar name", isFor(certificate, "notoverleaf.com"), false)
+    eq("no certificate", isFor(nil, "overleaf.com"), false)
 end
 
 -- The token for writes is kept, and replaced when Overleaf rejects it

@@ -521,7 +521,7 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
         table.insert(lines, _("These words were not found in your PDF. They may have been changed or deleted, or be newer than your PDF."))
     end
     if comment.rough then
-        table.insert(lines, _("Your passage was not found word for word in the LaTeX source, so on Overleaf this is attached to the nearest text or the whole line."))
+        table.insert(lines, _("Your passage could not be placed exactly in the LaTeX source, so on Overleaf this is attached to the closest match or the whole line."))
     end
     if comment.resolved then
         table.insert(lines, _("This comment was resolved on Overleaf."))
@@ -540,7 +540,20 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
     end
     local function reply()
         comment.used = true
-        local dialog
+        local dialog, tried
+        --- Sends the reply, unless an earlier try did arrive after all.
+        local function post(session, text)
+            if tried then
+                local threads, err = session:threads(project_id)
+                if not threads then return nil, err end
+                local messages = threads[comment.thread_id] and threads[comment.thread_id].messages or {}
+                for i = #thread.messages + 1, #messages do
+                    if messages[i].content == text then return true end
+                end
+            end
+            tried = true
+            return session:postMessage(project_id, comment.thread_id, text)
+        end
         dialog = InputDialog:new{
             title = _("Reply"),
             allow_newline = true,
@@ -559,7 +572,7 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
                         -- text is not lost when that fails.
                         dialog:onCloseKeyboard()
                         act(_("Sending reply…"), _("Could not send the reply: %1"), function(session)
-                            return session:postMessage(project_id, comment.thread_id, text)
+                            return post(session, text)
                         end, function()
                             UIManager:close(dialog)
                             table.insert(thread.messages,

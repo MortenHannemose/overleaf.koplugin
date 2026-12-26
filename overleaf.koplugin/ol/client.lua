@@ -171,8 +171,14 @@ end
 --- Sends one request on the kept connection (or a new one for other
 -- sites). Overleaf drops idle connections, so a request that fails on a
 -- reused connection before any answer arrived is sent again on a new one:
--- a request that got no answer at all (not even a timeout) has almost
--- certainly not reached Overleaf.
+-- a request on a connection that turns out to be closed has almost certainly
+-- not reached Overleaf. After a timeout it may have, so then it is not.
+local function wasDropped(err)
+    err = tostring(err):lower()
+    return err == "closed" or err:find("reset") ~= nil or err:find("broken pipe") ~= nil
+        or err:find("unexpected eof") ~= nil
+end
+
 local function sendRequest(session, request, body)
     local function send()
         request.source = body and ltn12.source.string(body) -- used up by each attempt
@@ -185,7 +191,7 @@ local function sendRequest(session, request, body)
     request.create = session:keptConnection()
     request.headers["Connection"] = "keep-alive"
     local ok, code, headers = send()
-    if not ok and session.reused and not session.answered and code ~= "timeout" then
+    if not ok and session.reused and not session.answered and wasDropped(code) then
         session:closeConnection()
         request.create = session:keptConnection()
         ok, code, headers = send()

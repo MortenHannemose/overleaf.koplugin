@@ -714,7 +714,7 @@ end
 -- @param context optional { before = text, after = text } around the
 --   selection in the PDF, to tell repeated passages apart
 -- @return { first = byte index, last = byte index, exact = bool,
---   unique = bool, ambiguous = bool } or nil when the text cannot be found.
+--   unique = bool, ambiguous = bool, score = number } or nil when the text cannot be found.
 --   `exact`: the text appears literally; `ambiguous`: it was not clear which
 --   of several places near the hinted line is meant
 function Anchor.find(source, selection, hint_line, context)
@@ -768,7 +768,8 @@ function Anchor.find(source, selection, hint_line, context)
     local best, unique, ambiguous = choose(exact and literal or aligned, starts, hint_line)
     -- One of several citations, say: no guessing.
     if not exact and ambiguous then return nil end
-    return { first = best.first, last = best.last, exact = exact, unique = unique, ambiguous = ambiguous }
+    return { first = best.first, last = best.last, exact = exact, unique = unique, ambiguous = ambiguous,
+        score = best.score }
 end
 
 --- A passage of the source with the words around it, to find in the PDF with
@@ -1139,7 +1140,8 @@ end
 
 --- Shrinks a replacement to the part that really changes, so a one-letter
 -- typo fix becomes a one-letter tracked change. Any run of whitespace counts
--- as equal to any other, so line breaks in the source are left alone.
+-- as equal to any other, so line breaks in the source are left alone; except
+-- that a blank line, which starts a paragraph, is not equal to a space.
 -- @return offset of the change within `old` (0-based bytes), removed text, inserted text
 function Anchor.minimalEdit(old, new)
     local function isSpace(byte)
@@ -1149,13 +1151,21 @@ function Anchor.minimalEdit(old, new)
         return byte ~= nil and byte >= 0x80 and byte < 0xC0
     end
 
+    -- The other end of the whitespace at i.
+    local function past(text, i, step)
+        while i >= 1 and i <= #text and isSpace(text:byte(i)) do i = i + step end
+        return i
+    end
+    local function isBlankLine(space) return space:find("\n[^\n]*\n") ~= nil end
+
     -- i, j: first bytes of old/new that are not part of the common beginning.
     local i, j = 1, 1
     while i <= #old and j <= #new do
         local a, b = old:byte(i), new:byte(j)
         if isSpace(a) and isSpace(b) then
-            while i <= #old and isSpace(old:byte(i)) do i = i + 1 end
-            while j <= #new and isSpace(new:byte(j)) do j = j + 1 end
+            local after_i, after_j = past(old, i, 1), past(new, j, 1)
+            if isBlankLine(old:sub(i, after_i - 1)) ~= isBlankLine(new:sub(j, after_j - 1)) then break end
+            i, j = after_i, after_j
         elseif a == b then
             i, j = i + 1, j + 1
         else
@@ -1172,8 +1182,9 @@ function Anchor.minimalEdit(old, new)
     while p >= i and q >= j do
         local a, b = old:byte(p), new:byte(q)
         if isSpace(a) and isSpace(b) then
-            while p >= i and isSpace(old:byte(p)) do p = p - 1 end
-            while q >= j and isSpace(new:byte(q)) do q = q - 1 end
+            local before_p, before_q = past(old, p, -1), past(new, q, -1)
+            if isBlankLine(old:sub(before_p + 1, p)) ~= isBlankLine(new:sub(before_q + 1, q)) then break end
+            p, q = math.max(before_p, i - 1), math.max(before_q, j - 1)
         elseif a == b then
             p, q = p - 1, q - 1
         else

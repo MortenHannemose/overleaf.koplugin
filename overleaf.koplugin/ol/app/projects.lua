@@ -353,14 +353,15 @@ function Overleaf:askBeforeUpdate(project_id, file, update)
     return true
 end
 
---- Where to save a project's first PDF: never over another file, be it from
+--- Where to save a project's PDF when there is none yet: never over another file, be it from
 -- a project with the same name or the user's own.
 function Overleaf:newFile(project_id, name)
     local dir = self:downloadDir()
     util.makePath(dir)
     local base = dir .. "/" .. util.getSafeFilename(name)
     local file = base .. ".pdf"
-    if lfs.attributes(file, "mode") or self:projectForFile(file) then
+    local owner = self:projectForFile(file)
+    if lfs.attributes(file, "mode") or owner and owner ~= project_id then
         file = base .. " " .. project_id:sub(-6) .. ".pdf"
     end
     return file
@@ -419,7 +420,11 @@ function Overleaf:clearSentNotes(file, build)
     if lfs.attributes(file, "mode") ~= "file" then return false end
     local notes = self:notesOf(file)
     local to_remove, removed = {}, false
+    local contextFor, closePdf
     for _i, item in ipairs(notes.annotations) do
+        if not item.overleaf_sent then
+            item.overleaf_held = nil -- the source may have changed: try again
+        end
         -- A sent comment with an unsent edit stays until the edit is sent;
         -- that needs only its thread, not its place.
         if item.overleaf_sent and not Notes.isPending(item) then
@@ -428,9 +433,12 @@ function Overleaf:clearSentNotes(file, build)
         elseif Notes.isPlainHighlight(item) then
             table.insert(to_remove, item)
         elseif not item.overleaf_build then
+            if not contextFor then contextFor, closePdf = self:contextFinder(file, build) end
+            item.overleaf_context = contextFor(item) -- to find its passage later
             item.overleaf_build = build
         end
     end
+    if closePdf then closePdf() end
     for _i, item in ipairs(to_remove) do notes.remove(item) end
     notes.save()
     return removed
@@ -460,11 +468,13 @@ function Overleaf:download(project_id, name, opts)
         progress(_("Connecting to Overleaf…"))
         local session, key = self:projectSession(project_id, again)
         if not session then return end
+        local started = os.time() -- changes made from now on may not be in it
         local compiled = self:compile(session, key, project_id, name, main_file, again, progress)
         if not compiled then return end
 
         progress(_("Downloading PDF…"))
-        local file = record.file or self:newFile(project_id, name)
+        local file = record.file
+        if not file or lfs.attributes(file, "mode") ~= "file" then file = self:newFile(project_id, name) end
         local replaces = lfs.attributes(file, "mode") == "file"
         local temp = file:gsub("%.pdf$", "") .. ".new.pdf" -- a name KOReader can open
         local ok, err = session:download(compiled.pdf_url, temp, downloadProgress(compiled.size, progress))
@@ -489,7 +499,7 @@ function Overleaf:download(project_id, name, opts)
         record.build = compiled.build
         record.clsi_server = compiled.clsi_server
         record.sync = nil -- see hintFinder()
-        record.downloaded = os.time()
+        record.downloaded = started
         projects[project_id] = record
         self:save("projects", projects)
         Trapper:clear()

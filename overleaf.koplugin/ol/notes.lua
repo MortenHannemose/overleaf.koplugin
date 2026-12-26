@@ -7,9 +7,10 @@ No dependency on KOReader's UI.
 
 local Notes = {}
 
---- Whether a highlight is a note or suggested edit made on the reader.
+--- Whether a highlight is a note or suggested edit made on the reader. (Page
+-- bookmarks, which can have a note too, have no drawer.)
 function Notes.isNote(item)
-    return item.text and item.text ~= "" and not item.overleaf_imported
+    return item.drawer and item.text and item.text ~= "" and not item.overleaf_imported
         and (item.overleaf_replacement or (item.note and item.note ~= "")) and true or false
 end
 

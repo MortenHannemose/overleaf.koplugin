@@ -416,7 +416,8 @@ end
 -- @param on_done function(result, message, whether the login has ended),
 --   not called when this screen was closed meanwhile
 -- @param without_account true to use an empty session, and keep nothing of it
-function Overleaf:inSubprocess(action, on_done, without_account)
+-- @param limit optional: seconds after which it is ended, instead of 60
+function Overleaf:inSubprocess(action, on_done, without_account, limit)
     local session = without_account and Session:new{} or self:accountSession()
     local account, cookie = session.state, session.state.cookie
 
@@ -455,7 +456,7 @@ function Overleaf:inSubprocess(action, on_done, without_account)
             return
         end
         polls = polls + 1
-        if polls == 120 then ffiutil.terminateSubProcess(pid) end -- hangs
+        if polls == (limit or 60) * 2 then ffiutil.terminateSubProcess(pid) end -- hangs
         UIManager:scheduleIn(0.5, poll)
     end
     UIManager:scheduleIn(0.5, poll)

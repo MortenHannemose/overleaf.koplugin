@@ -16,6 +16,7 @@ local Feedback = {}
 Feedback.__index = Feedback
 
 Feedback.NOT_FOUND = "could not find this passage in the LaTeX source"
+Feedback.UNCLEAR = "the same words are there more than once"
 
 --- @param session a logged-in Session, or any session when `read_only`
 -- @param read_only only locate passages (see where()); works with sharing links
@@ -33,6 +34,46 @@ function Feedback:open(session, project_id, read_only)
     o.docs = channel:docs()
     o.texts = {} -- by document id: its text when last read, see findIn()
     return o
+end
+
+--- Overleaf closes the channel when it refuses a change; the next note needs
+-- a new one.
+-- @return true, or nil + message
+function Feedback:reopen()
+    if not self.channel.closed then return true end
+    local channel, err = Realtime:connect(self.session, self.project_id)
+    if not channel then return nil, err end
+    self.channel = channel
+    return true
+end
+
+--- Looks for what comment() or replace() did with this id, when it is not
+-- known whether that reached Overleaf.
+-- @return { kind = "tracked"|"comment", thread, doc, note = the comment's text },
+--   as they do; { posted = text } when only the message did; {} for nothing;
+--   or nil + message
+function Feedback:findSent(id)
+    local ok, err = self:reopen()
+    if not ok then return nil, err end
+    local ids = {}
+    for i, doc in ipairs(self.docs) do ids[i] = doc.id end
+    local joined, threads
+    joined, err = self.channel:joinDocs(ids)
+    if not joined then return nil, err end
+    threads, err = self.session:threads(self.project_id)
+    if not threads then return nil, err end
+    local message = threads[id] and threads[id].messages and threads[id].messages[1]
+    for i, doc in ipairs(joined) do
+        for _, comment in ipairs(doc.ranges.comments or {}) do
+            if comment.op and comment.op.t == id then
+                return { kind = "comment", thread = id, doc = ids[i], note = message and message.content }
+            end
+        end
+        for _, change in ipairs(doc.ranges.changes or {}) do
+            if tostring(change.id):sub(1, 18) == id:sub(1, 18) then return { kind = "tracked", doc = ids[i] } end
+        end
+    end
+    return { posted = message and message.content }
 end
 
 function Feedback:close()
@@ -67,21 +108,29 @@ function Feedback:findIn(doc, selection, line, context)
     if match then return joined, match end
 end
 
---- Finds the only place in the project where the selection can be.
+--- Finds the only place in the project where the selection can be; or where
+-- the words around it fit clearly better than anywhere else.
 -- @return doc, joined document, match -- or nil (+ message on a network error)
 function Feedback:locateUnique(selection, context)
     local doc, joined, match
+    local second = -math.huge -- the next best score
     for _, other in ipairs(self.docs) do
         if other.path:match("%.tex$") then
             local found, result = self:findIn(other, selection, nil, context)
             if not found and result then return nil, result end
             if found then
-                if doc or not result.unique then return nil end
-                doc, joined, match = other, found, result
+                if not context and (doc or not result.unique) then return nil end
+                if not doc or result.score > match.score then
+                    second = doc and match.score or second
+                    doc, joined, match = other, found, result
+                else
+                    second = math.max(second, result.score)
+                end
             end
         end
     end
-    return doc, joined, match
+    -- By the same margin as in Anchor.find().
+    if doc and match.unique and match.score > second + 1 then return doc, joined, match end
 end
 
 --- Works out which file holds the selection and where.
@@ -89,13 +138,18 @@ end
 -- @param hint optional { file = , line = } from SyncTeX, or { later = function }
 --   when getting that is slow: it is called only if the text alone does not
 --   say where the passage is
+--   (it returns the location, nil, or nil + why this has to wait)
 -- @param context optional words around the selection, see Anchor.find()
 -- @return doc, joined document, match -- or nil + message
 function Feedback:locate(selection, hint, context)
-    if hint and hint.later then
+    if not hint or hint.later then
         local doc, joined, match = self:locateUnique(selection, context)
         if doc or joined then return doc, joined, match end
-        hint = hint.later()
+        if hint then
+            local err
+            hint, err = hint.later()
+            if err then return nil, err end
+        end
     end
 
     local hinted, hinted_joined = hint and self:docByPath(hint.file), nil
@@ -114,6 +168,7 @@ function Feedback:locate(selection, hint, context)
             local joined, match = self:findIn(doc, selection, nil, context)
             if joined then
                 match.hinted = hint ~= nil
+                match.ambiguous = match.ambiguous or not hint -- see locateUnique()
                 return doc, joined, match
             end
             if match then return nil, match end -- a network error
@@ -133,7 +188,7 @@ end
 
 --- How well locate() placed a passage: "exact", "approximate" or "line".
 local function placement(match)
-    return match.line_only and "line" or (match.exact and "exact" or "approximate")
+    return match.line_only and "line" or (match.exact and not match.ambiguous and "exact" or "approximate")
 end
 
 --- Where a passage is in the source, without changing anything.
@@ -144,39 +199,73 @@ function Feedback:where(selection, hint, context)
     return { file = doc.path, line = Anchor.lineOf(joined.text, match.first), placement = placement(match) }
 end
 
+-- How much of the source on each side of a passage is kept to recognize it by,
+-- and how much of that has to be there still.
+local AROUND, ENOUGH = 40, 15
+
+--- How many characters two texts have in common, counted from their ends
+-- (step -1) or their beginnings (step 1).
+local function common(a, b, step)
+    local n = 0
+    while n < #a and n < #b do
+        local i, j = step == 1 and n + 1 or #a - n, step == 1 and n + 1 or #b - n
+        if a:byte(i) ~= b:byte(j) then break end
+        n = n + 1
+    end
+    return n
+end
+
 --- The LaTeX source of a passage, so a suggested edit can be made on the
 -- source itself instead of on the text shown in the PDF.
--- @return { file = path, line = 1-based, text = source text } or nil + message
+-- @return { file = path, line = 1-based, text = source text, before, after =
+--   the source around it } or nil + message
 function Feedback:source(selection, hint, context)
     local doc, joined, match = self:locate(selection, hint, context)
     if not doc then return nil, joined end
     if match.line_only then
         return nil, Feedback.NOT_FOUND
+    elseif match.ambiguous then
+        return nil, Feedback.UNCLEAR
     end
     local first, last = Anchor.widen(joined.text, match.first, match.last)
-    return { file = doc.path, line = Anchor.lineOf(joined.text, first), text = joined.text:sub(first, last) }
+    return { file = doc.path, line = Anchor.lineOf(joined.text, first), text = joined.text:sub(first, last),
+        before = joined.text:sub(math.max(first - AROUND, 1), first - 1), after = joined.text:sub(last + 1, last + AROUND) }
 end
 
 --- Finds what source() returned in the current text of its file: the
--- occurrence nearest the line it was on.
+-- occurrence with the same source around it, and of equal ones the nearest to
+-- the line it was on. When the source around it has changed too much to be
+-- sure, there is none.
 -- @return doc, joined document, match -- or nil (+ message on a network error)
 function Feedback:locateSource(source)
     local doc = self:docByPath(source.file)
     if not doc then return nil end
     local joined, err = self.channel:joinDoc(doc.id)
     if not joined then return nil, err end
-    local best, best_distance
-    local from = 1
+    local best, best_score, best_distance, tied
+    local count, from = 0, 1
     while true do
         local first, last = joined.text:find(source.text, from, true)
         if not first then break end
+        count = count + 1
         local distance = math.abs(Anchor.lineOf(joined.text, first) - source.line)
-        if not best or distance < best_distance then
-            best, best_distance = { first = first, last = last, exact = true, unique = true }, distance
+        local score, sure = 0, true
+        if source.before then -- not kept by versions up to 0.2.4
+            local before = common(source.before, joined.text:sub(math.max(first - AROUND, 1), first - 1), -1)
+            local after = common(source.after, joined.text:sub(last + 1, last + AROUND), 1)
+            score = before + after
+            sure = before >= math.min(ENOUGH, math.max(#source.before, 1))
+                or after >= math.min(ENOUGH, math.max(#source.after, 1))
+        end
+        if sure and (not best or score > best_score or score == best_score and distance < best_distance) then
+            best, best_score, best_distance = { first = first, last = last, exact = true, unique = true }, score, distance
+            tied = false
+        elseif sure and score == best_score and distance == best_distance then
+            tied = true
         end
         from = first + 1
     end
-    if not best then
+    if not best or tied or count > 1 and not source.before then
         return nil
     end
     return doc, joined, best
@@ -186,8 +275,12 @@ end
 -- @param selection text highlighted in the PDF
 -- @param note the comment
 -- @param hint optional, see locate()
+-- @param id optional: for the thread, from util.newObjectId(), see findSent()
+-- @param posted optional: true when that thread already has its message
 -- @return { thread = id, file = path, placement = "exact"|"approximate"|"line" } or nil + message
-function Feedback:comment(selection, note, hint, context)
+function Feedback:comment(selection, note, hint, context, id, posted)
+    local ok, reopen_err = self:reopen()
+    if not ok then return nil, reopen_err end
     local doc, joined, match = self:locate(selection, hint, context)
     if not doc then return nil, joined end
 
@@ -196,9 +289,13 @@ function Feedback:comment(selection, note, hint, context)
         -- The comment sits on the right line but not on the exact words,
         -- so say which words were meant.
         content = "[On: \"" .. Anchor.cleanSelection(selection) .. "\"]\n" .. note
+    elseif match.ambiguous then
+        -- These words are there more than once: say between which others.
+        local around = context and (context.before or "") .. " " .. selection .. " " .. (context.after or "")
+        content = "[On: \"" .. Anchor.cleanSelection(around or selection) .. "\"]\n" .. note
     end
 
-    local thread_id, err = self:attach(doc, joined, match.first, match.last, content)
+    local thread_id, err = self:attach(doc, joined, match.first, match.last, content, id, posted)
     if not thread_id then return nil, err end
     return {
         thread = thread_id,
@@ -210,9 +307,10 @@ end
 
 --- Starts a comment thread on a byte range of a document.
 -- @return the thread's id, or nil + message
-function Feedback:attach(doc, joined, first, last, content)
-    local thread_id = util.newObjectId()
-    local ok, err = self.session:postMessage(self.project_id, thread_id, content)
+function Feedback:attach(doc, joined, first, last, content, id, posted)
+    local thread_id = id or util.newObjectId()
+    local ok, err = posted, nil
+    if not posted then ok, err = self.session:postMessage(self.project_id, thread_id, content) end
     if ok then
         ok, err = self.channel:applyUpdate(doc.id, joined.version, { {
             c = joined.text:sub(first, last),
@@ -224,6 +322,18 @@ function Feedback:attach(doc, joined, first, last, content)
     return thread_id
 end
 
+--- Escapes what would be a command in LaTeX, in a replacement written without
+-- seeing the source. A character that the old text has too is left alone, and
+-- so are pairs of $, which someone who knows LaTeX typed.
+local function escapeLatex(text, old)
+    local _, dollars = text:gsub("%$", "")
+    local special = dollars % 2 == 1 and "[%%&#_$]" or dollars == 0 and "[%%&#_]" or "[%%&#]"
+    return (text:gsub("()(" .. special .. ")", function(at, c)
+        if text:sub(at - 1, at - 1) == "\\" or old:find(c, 1, true) then return nil end
+        return "\\" .. c
+    end))
+end
+
 --- Replaces the passage with new text as a tracked change. When the passage
 -- cannot be pinned down exactly, editing is not allowed, or the project has
 -- no track changes, the suggestion is left as a comment instead, so the
@@ -231,8 +341,12 @@ end
 -- @param source optional: what source() returned when the suggestion was
 --   made; `replacement` is then LaTeX replacing `source.text`
 -- @param note optional text to add when it is posted as a comment
--- @return { kind = "tracked"|"comment", file = path, ... } or nil + message;
-function Feedback:replace(selection, replacement, hint, note, source, context)
+-- @param id, posted optional, see comment()
+-- @return { kind = "tracked"|"comment", file = path, ... } or nil + message
+function Feedback:replace(selection, replacement, hint, note, source, context, id, posted)
+    local open, open_err = self:reopen()
+    if not open then return nil, open_err end
+    id = id or util.newObjectId()
     local reason
     if not self.channel:canEdit() then
         reason = "you can comment on this project but not edit it"
@@ -251,7 +365,8 @@ function Feedback:replace(selection, replacement, hint, note, source, context)
         if not doc and joined then return nil, joined end -- a network error
         if doc and match.exact and (match.unique or match.hinted) and not match.ambiguous then
             local old = joined.text:sub(match.first, match.last)
-            local offset, removed, inserted = Anchor.minimalEdit(old, replacement)
+            local offset, removed, inserted = Anchor.minimalEdit(old,
+                source and replacement or escapeLatex(replacement, old))
             local position = util.byteToUtf16(joined.text, match.first + offset)
             local ops = {}
             if removed ~= "" then
@@ -260,14 +375,14 @@ function Feedback:replace(selection, replacement, hint, note, source, context)
             if inserted ~= "" then
                 ops[#ops + 1] = { p = position, i = inserted }
             end
-            local ok, err = true, nil
             if #ops > 0 then
-                ok, err = self.channel:applyUpdate(doc.id, joined.version, ops, true)
+                local ok, err = self.channel:applyUpdate(doc.id, joined.version, ops, id:sub(1, 18))
+                if not ok then return nil, err end
+                return { kind = "tracked", file = doc.path, doc = doc.id }
             end
-            if not ok then return nil, err end
-            return { kind = "tracked", file = doc.path, doc = doc.id }
+            reason = "it changes nothing but spaces"
         end
-        reason = source and "the LaTeX source of the passage has changed since"
+        reason = reason or source and "the LaTeX source of the passage has changed since"
             or "the passage could not be matched exactly in the source"
     end
 
@@ -276,7 +391,7 @@ function Feedback:replace(selection, replacement, hint, note, source, context)
     if note and note ~= "" then
         content = content .. "\n" .. note
     end
-    local result, err = self:comment(selection, content, hint, context)
+    local result, err = self:comment(selection, content, hint, context, id, posted)
     if not result then return nil, err end
     result.kind = "comment"
     result.reason = reason

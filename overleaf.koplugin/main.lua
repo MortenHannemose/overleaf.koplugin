@@ -140,6 +140,12 @@ end
 --                         edit replaces, when it was made on the source
 --   overleaf_build        compile the highlight was made on, set when the PDF
 --                         was replaced while the note was still unsent
+--   overleaf_context      { before, after }: the words around it on that PDF
+--   overleaf_attempt      { id, text } while it is not known whether it reached
+--                         Overleaf, see sendNew()
+--   overleaf_held         the note's text when it could not be placed in the
+--                         source, or was changed on Overleaf too; not sent by
+--                         itself again until it changes
 --   overleaf_imported     a collaborator's comment shown from Overleaf
 --   overleaf_rough        true when the note is not on exactly these words on Overleaf
 --   overleaf_approximate  true when only its line's place in the PDF is known

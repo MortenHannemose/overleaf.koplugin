@@ -78,7 +78,7 @@ local mods = {
  ["ol/feedback"]={ open=function() if reply~="ok" then return nil,"no channel" end
    return { close=function() end, comment=function(_,_t,note,_h,context) sent_context=context; return {thread="T"..note,doc="d1",placement=placement or "exact"} end,
      replace=function(_,_t,r,_h,note) sent_edit={r,note}; return {kind="tracked",doc="d1"} end } end },
- ["ol/util"]={ parseIsoUtc=function(x) return x=="new" and 1e9 or 0 end, jsonEncode=function(t) return t end, jsonDecode=function(t) return t end, parseCredential=function() return {kind="cookie",value="new"} end },
+ ["ol/util"]={ newObjectId=function() return "id" end, trim=function(x) return x end, parseIsoUtc=function(x) return x=="new" and 1e9 or 0 end, jsonEncode=function(t) return t end, jsonDecode=function(t) return t end, parseCredential=function() return {kind="cookie",value="new"} end },
 }
 table.insert(package.searchers or package.loaders, 1, function(n)
   if mods[n] then return function() return mods[n] end end
@@ -90,7 +90,7 @@ local function fresh(opts)
   store={ account={cookie="a",email="e"}, projects={p={file="/x/a.pdf",name="n"}}, sending=opts.auto and "auto" or "ask", line_explained=true }
   local settings={ readSetting=function(_,k) return store[k] end, saveSetting=function(_,k,v) store[k]=v end,
     delSetting=function(_,k) store[k]=nil end, flush=function() end }
-  return setmetatable({ settings=settings, ui={ document={file="/x/a.pdf",getPageCount=function() return 1 end}, annotation={annotations={{text="t",note="n",page=1}}}, handleEvent=function() end } }, P)
+  return setmetatable({ settings=settings, ui={ document={file="/x/a.pdf",getPageCount=function() return 1 end}, annotation={annotations={{drawer="x",text="t",note="n",page=1}}}, handleEvent=function() end } }, P)
 end
 local function last() return shown[#shown] or {} end
 local fails,n=0,0
@@ -147,7 +147,7 @@ check("account first in settings", names(items[6].sub_item_table_func()):find("^
 store.projects.p.downloaded=os.time(); check("says how old the PDF is", p:menuItems()[2].text:find("^Update PDF %(yours: %d%d:%d%d%)$"))
 p.ui.annotation.annotations={}; items=p:menuItems(); check("nothing to send: grey", items[3].text=="Send notes" and items[3].enabled==false)
 store.sending="auto"; menu_is("automatic: no sending", "Projects, Update PDF, Comments, Main LaTeX file, Settings")
-p.ui.annotation.annotations={{text="t",note="n",page=1}}; menu_is("automatic: waiting", "Projects, Update PDF, Send 1 waiting note, Comments, Main LaTeX file, Settings")
+p.ui.annotation.annotations={{drawer="x",text="t",note="n",page=1}}; menu_is("automatic: waiting", "Projects, Update PDF, Send 1 waiting note, Comments, Main LaTeX file, Settings")
 store.account.ended=true; check("ended login", names(p:menuItems()):find("Login ended",1,true)); store.account.ended=nil
 store.listing={{id="p",name="n",access="readOnly"}}; menu_is("read-only collaborator", "Projects, Update PDF, Comments, Export 1 note, Main LaTeX file, Settings")
 p:sendNotes("p"); check("read-only: told", #shown==1 and shown[1].text:find("not comment on it",1,true))
@@ -168,7 +168,7 @@ store.sending="ask"; p:onCloseDocument(); check("ask: reminder", store.prompt~=n
 -- Automatic: asks about what is left on closing, also without Wi-Fi, but not days later
 local function closed(mode, ago) local q=fresh{reply="ok"}; store.sending=mode; online=false; q:onCloseDocument()
   if store.prompt then store.prompt.closed=os.time()-ago end
-  q.notesOf=function() return {annotations={{text="t",note="n",page=1}}} end; q.ui.document=nil; q:offerToSendAfterClose(); online=true; return q end
+  q.notesOf=function() return {annotations={{drawer="x",text="t",note="n",page=1}}} end; q.ui.document=nil; q:offerToSendAfterClose(); online=true; return q end
 closed("auto",2); check("automatic, no Wi-Fi: asks", #shown==1 and shown[1].kind=="confirm" and shown[1].ok_text=="Send")
 closed("ask",2); check("ask, no Wi-Fi: asks", #shown==1 and shown[1].kind=="confirm")
 closed("manual",2); check("manual: does not ask", #shown==0)
@@ -203,7 +203,7 @@ check("sent with the words around it", sent_context and sent_context.before=="se
 note.note="changed"; check("changed note is pending", #p:pendingNotes()==1)
 p=fresh{reply="ok"}; p:download("p"); check("update asks about unsent notes", #shown==1 and shown[1].title:find("not been sent",1,true))
 p=fresh{reply="ok"}; store.auto_comments=true; note=p.ui.annotation.annotations[1]; note.overleaf_sent=1; note.overleaf_sent_note="n"
-local kept,reloaded={text="t2",note="n2",page=1}; p.ui.annotation.annotations[2]=kept
+local kept,reloaded={drawer="x",text="t2",note="n2",page=1}; p.ui.annotation.annotations[2]=kept
 p.ui.bookmark={removeItem=function(_,x) for i,y in ipairs(p.ui.annotation.annotations) do if x==y then table.remove(p.ui.annotation.annotations,i) end end end}
 p.ui.reloadDocument=function() reloaded=true end
 store.projects.p.build="b1"; p:download("p","n",{asked=true})
@@ -222,15 +222,15 @@ check("comment imported", #p.ui.annotation.annotations==2 and p.ui.annotation.an
 p=fresh{reply="ok"}; p:showComments("p"); check("comments listed", last().kind=="menu" and #last().item_table==1)
 -- What could only be placed roughly is named when the user sends, and said in its thread
 placement="line"; p=fresh{reply="ok"}; note=p.ui.annotation.annotations[1]; p:sendNotes("p")
-check("rough note named", last().text:find("nearest text or the whole line:\n• “t”",1,true) and note.overleaf_rough)
+check("rough note named", last().text:find("closest match or the whole line:\n• “t”",1,true) and note.overleaf_rough)
 p=fresh{reply="ok",auto=true}; note=p.ui.annotation.annotations[1]; p:onAnnotationsModified({note})
 check("automatic: no list", #shown==1 and shown[1].kind=="brief" and shown[1].text=="Sent to Overleaf." and note.overleaf_rough)
-p:showImported("p",note); check("but in its thread", last().text:find("not found word for word",1,true)); placement=nil
+p:showImported("p",note); check("but in its thread", last().text:find("could not be placed exactly",1,true)); placement=nil
 -- Comments that are not in the PDF
 local locate=mods["ol/comments"].locate; mods["ol/comments"].locate=function(list) for _,c in ipairs(list) do c.page=nil end return true end
 p=fresh{reply="ok"}; p:showComments("p"); check("marked in the list", last().item_table[1].mandatory=="not found in PDF")
 last().item_table[1].callback(); check("and in the thread", last().text:find("not found in your PDF",1,true))
-p.ui.annotation.annotations[2]={text="w",page=7,pboxes={{x=1,y=1,w=1,h=1}},overleaf_thread="t1",overleaf_imported=true,overleaf_sent=1}
+p.ui.annotation.annotations[2]={drawer="x",text="w",page=7,pboxes={{x=1,y=1,w=1,h=1}},overleaf_thread="t1",overleaf_imported=true,overleaf_sent=1}
 p:showComments("p"); check("page of the imported one", last().item_table[1].mandatory=="p. 7"); mods["ol/comments"].locate=locate
 -- The first PDF: how to comment. Opening one starts a new instance of the plugin.
 local reader={}; package.loaded["apps/reader/readerui"]=reader
@@ -248,10 +248,10 @@ p=fresh{reply="ok"}; p.ui.document=nil; store.projects={z={file="/x/z.pdf",name=
 check("first PDF to comment on, after one by link", last().kind=="info" and last().text:find("send your notes to Overleaf",1,true))
 p=fresh{reply="ok"}; p.ui.document=nil; store.projects={z={file="/x/z.pdf",name="z"}}; opens(p); p:download("p","Paper"); check("later PDFs: nothing", last().kind=="buttons")
 -- Highlights without a note: named before an update removes them
-local function plain() return {text="t",page=1,drawer="lighten"} end
+local function plain() return {drawer="x",text="t",page=1,drawer="lighten"} end
 p=fresh{reply="ok"}; p.ui.annotation.annotations={plain(),plain(),{page=2}}; p:download("p","n")
 check("plain: asked", last().kind=="confirm" and last().text:find("2 highlights without a note will be removed",1,true))
-local kept={}; p.notesOf=function() return {annotations={plain(),{page=2},{text="t",note="n",drawer="lighten"}},remove=function(i) kept[#kept+1]=i end,save=function() end,add=function() end} end
+local kept={}; p.notesOf=function() return {annotations={plain(),{page=2},{drawer="x",text="t",note="n",drawer="lighten"}},remove=function(i) kept[#kept+1]=i end,save=function() end,add=function() end} end
 check("plain: nothing removed yet", #kept==0); opens(p); last().ok_callback(); check("plain: only that one removed", #kept==1 and not kept[1].note and kept[1].drawer)
 p=fresh{reply="ok"}; table.insert(p.ui.annotation.annotations,plain()); p:download("p","n"); check("plain and unsent: one question", last().kind=="buttons" and last().title:find("1 highlight without a note will be removed",1,true))
 -- Add comment: a highlight only once there is text
@@ -274,7 +274,7 @@ p=fresh(); store.account=nil; p.ui.document=nil; check("connect menu, new user: 
 local function button(w,text) for _,row in ipairs(w.buttons_table or w.buttons) do for _,b in ipairs(row) do if b.text==text then return b.callback end end end end
 local function thread()
   local q=fresh{reply="ok"}; local list=q.ui.annotation.annotations
-  list[2]={text="word",note="Someone: hi",page=1,overleaf_imported=true,overleaf_sent=1,overleaf_thread="t1"}
+  list[2]={drawer="x",text="word",note="Someone: hi",page=1,overleaf_imported=true,overleaf_sent=1,overleaf_thread="t1"}
   q.ui.bookmark={removeItem=function(_,x) for i,y in ipairs(list) do if x==y then table.remove(list,i) end end end}
   q:showComments("p"); local m=last(); m.item_table[1].callback(); return q,list,m,last() end
 local q,list,m,viewer=thread(); button(viewer,"Reply")(); local dialog=last(); dialog.typed="my text"
@@ -296,14 +296,14 @@ button(viewer,"Reply")(); dialog=last(); dialog.typed="answer"; button(dialog,"S
 remote_threads.t1.messages[2]={content="answer",user={first_name="Me"}}
 check("reply from the PDF", list[2].note=="Someone: hi\nYou: answer" and #list[2].overleaf_messages==2 and #q:pendingNotes()==1)
 q.ui.highlight:showHighlightNoteOrDialog(2); button(last(),"Resolve")(); last().ok_callback(); check("resolve from the PDF", #list==1)
-list[2]={text="w",note="Old: x",overleaf_imported=true}; q.ui.highlight:showHighlightNoteOrDialog(2); check("imported by an older version: normal window", plain==1)
+list[2]={drawer="x",text="w",note="Old: x",overleaf_imported=true}; q.ui.highlight:showHighlightNoteOrDialog(2); check("imported by an older version: normal window", plain==1)
 q.ui.highlight={}; q:addThreadOnTap(); check("missing function tolerated", next(q.ui.highlight)==nil)
 -- Own comments: the thread, replies fetched behind it, and a window to edit
 local function tapper(item)
   local q=fresh{reply="ok"}; q.ui.annotation.annotations={item}; local normal=0
   q.ui.highlight={showHighlightNoteOrDialog=function() normal=normal+1 end}; q:addThreadOnTap(); shown={}
   return q, function() q.ui.highlight:showHighlightNoteOrDialog(1) end, function() return normal end end
-local own={text="w",note="my note",page=1,overleaf_sent=1,overleaf_sent_note="my note",overleaf_thread="T1"}
+local own={drawer="x",text="w",note="my note",page=1,overleaf_sent=1,overleaf_sent_note="my note",overleaf_thread="T1"}
 remote_threads={T1={messages={{content="my note",user={first_name="Me"}},{content="I agree",user={first_name="Ann"}}}}}
 local tap,normal; q,tap,normal=tapper(own); later={}; tap()
 check("own comment shown at once", #shown==1 and last().text:find("You.*my note"))
@@ -319,26 +319,26 @@ local function deleted(...) local q=fresh{reply="ok"}; resolved_threads={}
   local tick,queue=ui.nextTick,{}; ui.nextTick=function(_,f) queue[#queue+1]=f end
   for _,i in ipairs{...} do q:onAnnotationsModified({i,nb_notes_added=-1,index_modified=-1}) end
   ui.nextTick=tick; for _,f in ipairs(queue) do f() end; return q end
-deleted({text="w",note="n",overleaf_sent=1,overleaf_thread="T1",overleaf_doc="d1"}, {text="w",note="n",overleaf_sent=1,overleaf_thread="Told"})
+deleted({drawer="x",text="w",note="n",overleaf_sent=1,overleaf_thread="T1",overleaf_doc="d1"}, {drawer="x",text="w",note="n",overleaf_sent=1,overleaf_thread="Told"})
 check("asked once for two", #shown==1 and shown[1].text:find("the 2 comments",1,true)); shown[1].ok_callback()
 check("both resolved", table.concat(resolved_threads," ")=="d1/T1 docX/Told" and last().text~="Resolved.")
-deleted({text="w",note="n"}); check("unsent note: no question", #shown==0)
-online=false; deleted({text="w",note="n",overleaf_sent=1,overleaf_thread="T1"}); online=true; check("offline: only told", #shown==1 and shown[1].kind=="info")
-deleted({text="w",overleaf_replacement="x",note="s",overleaf_sent=1}); check("sent edit: told", #shown==1 and shown[1].kind=="info")
-q=fresh{reply="ok"}; local bare={text="w",overleaf_sent=1,overleaf_thread="T1",overleaf_sent_note="n"}; q:onAnnotationsModified({bare,nb_highlights_added=1,nb_notes_added=-1})
+deleted({drawer="x",text="w",note="n"}); check("unsent note: no question", #shown==0)
+online=false; deleted({drawer="x",text="w",note="n",overleaf_sent=1,overleaf_thread="T1"}); online=true; check("offline: only told", #shown==1 and shown[1].kind=="info")
+deleted({drawer="x",text="w",overleaf_replacement="x",note="s",overleaf_sent=1}); check("sent edit: told", #shown==1 and shown[1].kind=="info")
+q=fresh{reply="ok"}; local bare={drawer="x",text="w",overleaf_sent=1,overleaf_thread="T1",overleaf_sent_note="n"}; q:onAnnotationsModified({bare,nb_highlights_added=1,nb_notes_added=-1})
 bare.note="new"; check("only the note deleted: asks, and a new note is new", last().kind=="confirm" and bare.overleaf_thread==nil and bare.overleaf_sent==nil)
 q=fresh{reply="ok"}; q.ui.bookmark={removeItem=function(_,x) q:onAnnotationsModified({x,nb_notes_added=-1,index_modified=-1}) end}
-q:notesOf("/x/a.pdf").remove({text="w",note="n",overleaf_sent=1,overleaf_thread="T1"}); check("removed by the plugin: no question", #shown==0)
+q:notesOf("/x/a.pdf").remove({drawer="x",text="w",note="n",overleaf_sent=1,overleaf_thread="T1"}); check("removed by the plugin: no question", #shown==0)
 -- Suggested edits: made, changed, sent
 q=fresh{reply="ok"}; local notes=q.ui.annotation.annotations; notes[1]=nil
-local hl={saveHighlight=function() notes[1]={text="old",page=1} return 1 end,onClose=function() end}
+local hl={saveHighlight=function() notes[1]={drawer="x",text="old",page=1} return 1 end,onClose=function() end}
 q:editSuggestion(hl,"old"); dialog=last(); dialog.typed="old"; button(dialog,"Save")(); check("unchanged: said, and stays open", not dialog.is_closed and #notes==0)
 dialog.typed="new"; button(dialog,"Save")(); check("suggestion saved", dialog.is_closed and notes[1].overleaf_replacement=="new" and notes[1].note=="Suggested edit: new")
 q.ui.highlight={showHighlightNoteOrDialog=function() error("normal window") end}; q:addThreadOnTap()
 q.ui.highlight:showHighlightNoteOrDialog(1); dialog=last(); check("tap reopens it", dialog.kind=="input" and dialog.input=="new")
 dialog.typed="newer"; button(dialog,"Save")(); check("changed", notes[1].overleaf_replacement=="newer" and notes[1].note=="Suggested edit: newer")
 q:sendNotes("p"); check("suggestion sent", sent_edit[1]=="newer" and sent_edit[2]==nil and #q:pendingNotes()==0)
-notes[1]={text="old",page=1,overleaf_replacement="",note="Suggested edit: delete this",overleaf_sent=1}; q.ui.highlight:showHighlightNoteOrDialog(1); check("sent edit can be read", last().kind=="viewer" and last().text:find("delete this",1,true) and #last().buttons_table[1]==1)
+notes[1]={drawer="x",text="old",page=1,overleaf_replacement="",note="Suggested edit: delete this",overleaf_sent=1}; q.ui.highlight:showHighlightNoteOrDialog(1); check("sent edit can be read", last().kind=="viewer" and last().text:find("delete this",1,true) and #last().buttons_table[1]==1)
 q:editSuggestion(hl,"old"); last().typed=""; button(last(),"Save")(); check("deletion", notes[1].overleaf_replacement=="" and notes[1].note=="Suggested edit: delete this")
 -- An unsent note: changed or deleted in the same dialog
 p=fresh(); local mine=p.ui.annotation.annotations[1]; p.ui.highlight={}; p:editNote(mine); last().typed="n2"; button(last(),"Save")(); check("unsent note changed", mine.note=="n2")
@@ -363,15 +363,15 @@ p.loadComments=function() return {{},{}} end; local place={2,0}; p.placeComments
 p:getComments("p"); check("imported: brief", #shown>=1 and last().kind=="brief" and last().text=="Imported 2 comments."); place={0,2}; p:getComments("p"); check("without a place: stays", last().kind~="brief" and last().text:find("^2 comments are on text that was not found")); place={0,1,3}; p:getComments("p"); check("deleted text is said", last().text:find("^3 comments are on text that has been deleted on Overleaf.\n\n1 comment is") and last().text:find("read them"))
 -- Suggesting closes KOReader's menu first; removing one asks
 local menu_={}; p.editSuggestion=function() end; local h3={highlight_dialog=menu_}; p.accountSession=function() end; p:suggestEdit(h3,"x"); check("highlight menu closed", h3.highlight_dialog==nil and menu_.is_closed)
-p=fresh(); local removed_; p.notesOf=function() return {remove=function(i) removed_=i end} end; local sug={text="a",note="n",overleaf_replacement="b"}
+p=fresh(); local removed_; p.notesOf=function() return {remove=function(i) removed_=i end} end; local sug={drawer="x",text="a",note="n",overleaf_replacement="b"}
 p:editSuggestion(nil,"a",nil,nil,sug); button(last(),"Delete")(); check("asks before deleting a suggestion", last().kind=="confirm" and not removed_); last().ok_callback(); check("suggestion deleted", removed_==sug)
 -- After an update: a clean PDF, or exactly what is open on Overleaf
 local function person(e) return {email=e,first_name=e} end
 local function update(auto, load)
   q=fresh{reply="ok"}; store.auto_comments=auto; notes=q.ui.annotation.annotations
-  notes[1]={text="a",note="unsent",page=1}
-  notes[2]={text="b",note="mine",page=1,overleaf_sent=1,overleaf_sent_note="mine",overleaf_thread="t2"}
-  notes[3]={text="c",note="Ann: old",page=1,overleaf_imported=true,overleaf_sent=1,overleaf_thread="t3"}
+  notes[1]={drawer="x",text="a",note="unsent",page=1}
+  notes[2]={drawer="x",text="b",note="mine",page=1,overleaf_sent=1,overleaf_sent_note="mine",overleaf_thread="t2"}
+  notes[3]={drawer="x",text="c",note="Ann: old",page=1,overleaf_imported=true,overleaf_sent=1,overleaf_thread="t3"}
   q.ui.bookmark={removeItem=function(_,x) for i,y in ipairs(notes) do if x==y then table.remove(notes,i) end end end}
   local placed,real,rename,original={},q.notesOf,os.rename,mods["ol/comments"].load
   q.notesOf=function(s,f,closed) if closed then return {annotations=placed,add=function(i) placed[#placed+1]=i end,remove=function() end,save=function() end} end return real(s,f) end
@@ -396,7 +396,7 @@ new_pdf=nil
 -- The question after closing a PDF waits while another book is open
 q=fresh{reply="ok"}; store.prompt={project_id="p",file="/x/a.pdf",closed=os.time()}; q.ui.document.file="/x/novel.epub"
 q:offerToSendAfterClose(); check("not in another book", #shown==0 and store.prompt~=nil)
-q.notesOf=function() return {annotations={{text="t",note="n"}}} end; q.ui.document=nil
+q.notesOf=function() return {annotations={{drawer="x",text="t",note="n"}}} end; q.ui.document=nil
 q:offerToSendAfterClose(); check("asked in the file manager", #shown==1 and shown[1].kind=="confirm" and store.prompt==nil)
 -- Account and links
 q=fresh(); store.account.ended=true; local again; q.pair=function() again=true end; q:connectMenuItems()[1].callback()
