@@ -29,6 +29,7 @@ local Widgets = require("ol/app/widgets")
 local failed = Widgets.failed
 local nameNotes = Widgets.nameNotes
 local notify = Widgets.notify
+local when = Widgets.when
 local pageWords = Widgets.pageWords
 
 -- How long after closing a PDF the question about unsent notes still makes sense.
@@ -379,43 +380,85 @@ function Overleaf:saveNote(highlight, note, fields)
     return item
 end
 
-function Overleaf:addNote(highlight, title)
+--- A button that asks first.
+local function deleteButton(question, action)
+    return {
+        text = _("Delete"),
+        callback = function()
+            UIManager:show(ConfirmBox:new{ text = question, ok_text = _("Delete"), ok_callback = action })
+        end,
+    }
+end
+
+--- KOReader's highlight menu stays open while its buttons work.
+local function closeHighlightMenu(highlight)
     if highlight.highlight_dialog then
         UIManager:close(highlight.highlight_dialog)
         highlight.highlight_dialog = nil
     end
+end
+
+--- Asks for the text of a note.
+-- @param on_done function(text), with nil when cancelled or left empty
+-- @param on_delete optional function(), adds a button for it
+-- @param is_comment whether to call it a comment when asking to delete it
+function Overleaf:askForNote(title, text, on_done, on_delete, is_comment)
     local dialog
+    local function done(note)
+        UIManager:close(dialog)
+        on_done(note and note:match("%S") and note or nil)
+    end
+    local row = {
+        { text = _("Cancel"), id = "close", callback = function() done() end },
+        { text = _("Save"), is_enter_default = true, callback = function() done(dialog:getInputText()) end },
+    }
+    if on_delete then
+        table.insert(row, 2, deleteButton(is_comment and _("Delete this comment?") or _("Delete this note?"), function()
+            UIManager:close(dialog)
+            on_delete()
+        end))
+    end
     dialog = InputDialog:new{
         title = title,
+        input = text,
         allow_newline = true,
         add_scroll_buttons = true,
         use_available_height = true,
-        buttons = { {
-            {
-                text = _("Cancel"),
-                id = "close",
-                callback = function()
-                    UIManager:close(dialog)
-                    highlight:onClose()
-                end,
-            },
-            {
-                text = _("Save"),
-                is_enter_default = true,
-                callback = function()
-                    local note = dialog:getInputText()
-                    UIManager:close(dialog)
-                    if note:match("%S") then
-                        self:saveNote(highlight, note)
-                    else
-                        highlight:onClose()
-                    end
-                end,
-            },
-        } },
+        buttons = { row },
     }
     UIManager:show(dialog)
     dialog:onShowKeyboard()
+end
+
+function Overleaf:addNote(highlight, title)
+    closeHighlightMenu(highlight)
+    self:askForNote(title, nil, function(note)
+        if note then
+            self:saveNote(highlight, note)
+        else
+            highlight:onClose()
+        end
+    end)
+end
+
+--- Changes the user's own note. One that is not on Overleaf yet can also be
+-- deleted; the others have Resolve.
+-- @param on_saved optional function(text)
+function Overleaf:editNote(item, on_saved)
+    local is_comment = self:canComment(self:currentProject())
+    self:askForNote(is_comment and _("Edit comment") or _("Edit note"), item.note, function(note)
+        if not note or note == item.note then return end
+        item.note = note
+        local highlight = self.ui.highlight
+        if highlight.writePdfAnnotation then highlight:writePdfAnnotation("content", item, note) end
+        self.ui:handleEvent(Event:new("AnnotationsModified", { item }))
+        UIManager:setDirty(self.ui.dialog, "ui")
+        if on_saved then on_saved(note) end
+    end, not item.overleaf_sent and function()
+        self:notesOf(self.ui.document.file).remove(item)
+        UIManager:setDirty(self.ui.dialog, "ui")
+        self:onNoteDeleted(item) -- if it was sent while the dialog was open
+    end or nil, is_comment)
 end
 
 --- On an Overleaf PDF, makes a long-press on a single word show the highlight
@@ -478,6 +521,7 @@ end
 -- passage's LaTeX source is fetched and edited, so markup and math in it
 -- survive; otherwise the text shown in the PDF is edited.
 function Overleaf:suggestEdit(highlight, selected)
+    closeHighlightMenu(highlight)
     local project_id = self:currentProject()
     local session = self:accountSession()
     if not (project_id and session and NetworkMgr:isConnected()) then
@@ -531,28 +575,21 @@ function Overleaf:editSuggestion(highlight, selected, source, reason, item)
                 { overleaf_replacement = replacement, overleaf_source = source }) then
             return
         end
-        -- The first time, explainLine() says it.
-        if self:sending() ~= "auto" and self:read("line_explained") and self:canComment(self:currentProject()) then
-            notify(_("Saved. Send it from the Overleaf menu when you are ready."), 3)
-        end
     end
     local buttons = { {
         { text = _("Cancel"), id = "close", callback = close },
         {
-            text = _("Save suggestion"),
+            text = _("Save"),
             is_enter_default = true,
             callback = function() save(dialog:getInputText()) end,
         },
     } }
     if item then
-        table.insert(buttons, 1, { {
-            text = _("Remove suggestion"),
-            callback = function()
-                UIManager:close(dialog)
-                self:notesOf(self.ui.document.file).remove(item)
-                UIManager:setDirty(self.ui.dialog, "ui")
-            end,
-        } })
+        table.insert(buttons[1], 2, deleteButton(_("Delete this suggestion?"), function()
+            UIManager:close(dialog)
+            self:notesOf(self.ui.document.file).remove(item)
+            UIManager:setDirty(self.ui.dialog, "ui")
+        end))
     end
     dialog = InputDialog:new{
         title = source and _("Replace the LaTeX source with:") or _("Replace the selected text with:"),
@@ -571,27 +608,16 @@ end
 function Overleaf:showSentSuggestion(item)
     local viewer
     local lines = { "“" .. item.text .. "”", "", item.note or suggestionNote(item.overleaf_replacement), "",
-        T(_("Sent on %1. You can change or withdraw it on Overleaf."), os.date("%d %b %Y %H:%M", item.overleaf_sent)) }
+        T(_("Sent %1. You can change or withdraw it on Overleaf."), when(item.overleaf_sent)) }
     viewer = TextViewer:new{
         title = _("Suggested edit"),
         text = table.concat(lines, "\n"),
-        buttons_table = { {
-            {
-                text = _("Remove from this PDF"),
-                callback = function()
-                    UIManager:close(viewer)
-                    self:notesOf(self.ui.document.file).remove(item)
-                    UIManager:setDirty(self.ui.dialog, "ui")
-                end,
-            },
-            { text = _("Close"), callback = function() UIManager:close(viewer) end },
-        } },
+        buttons_table = { { { text = _("Close"), callback = function() UIManager:close(viewer) end } } },
     }
     UIManager:show(viewer)
 end
 
---- Changes a sent comment on Overleaf to the note's new text, keeping the
--- "[On: ...]" line Feedback:comment() may have put in front of the note.
+--- Changes a sent comment on Overleaf to the note's new text.
 -- @param threads what Session:threads() returned
 local function editComment(session, project_id, threads, item, note)
     local thread = threads[item.overleaf_thread]
@@ -602,7 +628,7 @@ local function editComment(session, project_id, threads, item, note)
         return nil, _("the comment is no longer on Overleaf")
     end
     local content = message.content or ""
-    local new = (content:match('^%[On: ".-"%]\n') or "") .. note
+    local new = Notes.splitComment(content) .. note
     if new ~= content then
         local ok, err = session:editMessage(project_id, item.overleaf_thread, message.id, new)
         if not ok then return nil, err end
@@ -680,7 +706,7 @@ function Overleaf:sendNotes(project_id, on_done, background)
                 result, send_err = feedback:replace(item.text, item.overleaf_replacement, hint,
                     ownNote(item), item.overleaf_source, contextFor(item))
                 if result and result.kind == "comment" then
-                    table.insert(as_comment, item)
+                    table.insert(as_comment, { text = item.text, reason = result.reason })
                 end
             else
                 result, send_err = feedback:comment(item.text, note, hintFor(item), contextFor(item))
@@ -700,7 +726,7 @@ function Overleaf:sendNotes(project_id, on_done, background)
                 -- Record it at once, so an interrupted run cannot send it twice.
                 notes.save({ item })
             elseif send_err then
-                table.insert(unsent, { text = item.text, reason = send_err })
+                table.insert(unsent, { text = item.text, reason = (Widgets.reason(send_err)) })
             end
         end
         closePdf()
@@ -723,13 +749,14 @@ function Overleaf:sendNotes(project_id, on_done, background)
             self:notSentNotice()
             return
         end
-        local lines = { T(N_("Sent %1 of 1 note to Overleaf.", "Sent %1 of %2 notes to Overleaf.", total), sent, total) }
+        local lines = { all_sent and T(N_("Sent 1 note to Overleaf.", "Sent %1 notes to Overleaf.", total), total)
+            or T(N_("Sent %1 of 1 note to Overleaf.", "Sent %1 of %2 notes to Overleaf.", total), sent, total) }
         if #rough > 0 then
             table.insert(lines, _("Not found word for word in the LaTeX source, so attached to the nearest text or the whole line:")
                 .. "\n" .. nameNotes(rough))
         end
         if #as_comment > 0 then
-            table.insert(lines, _("Suggested edits left as comments, because the passage was not matched exactly, you may not edit, or the project has no track changes:")
+            table.insert(lines, _("Sent as a comment instead of a suggested edit:")
                 .. "\n" .. nameNotes(as_comment))
         end
         if #unsent > 0 then
@@ -834,13 +861,18 @@ function Overleaf:explainLine(item)
         return
     end
     self:save("line_explained", true)
-    local how = ({
-        auto = _("Notes are sent by themselves when Wi-Fi is on. You are asked about any that are left when you close the PDF."),
-        ask = _("You can send your notes from the Overleaf menu, and are asked when you close the PDF."),
-        manual = _("You can send your notes from the Overleaf menu."),
-    })[self:sending()]
-    notify(_("The line under this highlight means that its note is not on Overleaf yet. It goes away once the note is sent.")
-        .. "\n\n" .. how)
+    local sending = self:sending()
+    if sending == "auto" and not NetworkMgr:isConnected() then
+        notify(_("Wi-Fi is off, so this note is not on Overleaf yet. That is what the line under the highlight means.\n\nThe note is sent by itself once Wi-Fi is on, and the line goes away."))
+        return
+    end
+    local text = _("The line under this highlight means that its note is not on Overleaf yet. It goes away once the note is sent.")
+    if sending == "ask" then
+        text = text .. "\n\n" .. _("You can send your notes from the Overleaf menu, and are asked when you close the PDF.")
+    elseif sending == "manual" then
+        text = text .. "\n\n" .. _("You can send your notes from the Overleaf menu.")
+    end
+    notify(text)
 end
 
 --- When Wi-Fi comes on while reading: sends automatically, or else offers

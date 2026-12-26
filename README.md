@@ -57,7 +57,7 @@ plugin, look for "overleaf". By hand:
 3. Restart KOReader. The plugin is under **Tools → Overleaf** in the top menu.
 
 Later versions install from the plugin itself: **Overleaf → Settings → Check for
-updates**. Once a week it also looks for a new version, and mentions it only in
+updates**. Once a week it also checks by itself, and mentions an update only in
 the Overleaf menu; you can turn that off there too.
 
 ## Connecting
@@ -158,9 +158,9 @@ Send notes** decides when notes are sent:
 The question on closing only comes right after closing, not another day, and you
 are never asked while another book is open.
 
-**After sending:** if you change the note of a comment, the comment on Overleaf
-changes too. If you delete it, you are asked whether to resolve it on Overleaf.
-A suggested edit can be changed until it is sent.
+**After sending:** tap your comment and choose **Edit** to change it on Overleaf
+too, or **Resolve** when it is no longer needed. A suggested edit can be changed
+until it is sent.
 
 Suggested edits become tracked changes when the project has track changes (a paid
 Overleaf feature), you may edit it, and the passage was matched exactly. Otherwise

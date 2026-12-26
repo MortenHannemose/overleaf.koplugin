@@ -30,6 +30,14 @@ function Widgets.failed(text, retry)
     })
 end
 
+--- The message for an error, without the technical part of a network error.
+-- @return message, whether it was a network error
+function Widgets.reason(err)
+    err = tostring(err)
+    if err:find("^network error") then return _("Overleaf did not answer"), true end
+    return err, false
+end
+
 --- A time as people say it: "14:32" today, then "yesterday 14:32",
 -- "Mon 14:32" within a week, "12 Dec", and "12 Dec 2025" in other years.
 function Widgets.when(time, now)

@@ -314,7 +314,7 @@ function Overleaf:download(project_id, name, skip_check)
             local buttons = {}
             if self:canComment(project_id) then
                 table.insert(buttons, { {
-                    text = _("Send them, then update"),
+                    text = N_("Send it, then update", "Send them, then update", #pending),
                     callback = function()
                         UIManager:close(dialog)
                         self:sendNotes(project_id, function(all_sent)
@@ -478,8 +478,9 @@ function Overleaf:download(project_id, name, skip_check)
                 if wanted then
                     failed(_("The PDF is up to date, but the comments from Overleaf were not imported."),
                         function() plugin:getComments(project_id) end)
-                else
-                    notify(_("Updated. Notes that are already on Overleaf are not shown on the new PDF. To see them here: Comments → Import Overleaf comments to PDF."), 5)
+                elseif not plugin:read("update_explained") then
+                    plugin:save("update_explained", true)
+                    notify(_("Updated. Your sent notes are on Overleaf, not on this new PDF. To show all open comments here, including yours: Comments → Import Overleaf comments to PDF."))
                 end
             end)
         elseif first then

@@ -21,6 +21,7 @@ local olutil = require("ol/util")
 local Widgets = require("ol/app/widgets")
 local failed = Widgets.failed
 local notify = Widgets.notify
+local reason = Widgets.reason
 
 -- Someone is waiting for the page in their browser, see addCredential().
 local CHECK_TIMEOUT = 10
@@ -111,7 +112,7 @@ function Overleaf:projectSession(project_id, retry)
     if not session then
         Trapper:clear()
         -- key is the message. Without a link there is nothing to try again.
-        failed(key, (self:read("links") or {})[project_id] and retry)
+        failed((reason(key)), (self:read("links") or {})[project_id] and retry)
     end
     return session, key, link
 end
@@ -222,11 +223,12 @@ function Overleaf:reportFailure(session, key, message, err, opts)
         if not opts.background then self:loginEnded() end
         return true
     end
+    logger.info("Overleaf:", T(message, err))
     if opts.background then
-        logger.info("Overleaf:", T(message, err))
         self:notSentNotice()
     else
-        failed(T(message, err), opts.retry)
+        local text, network = reason(err)
+        failed(T(message, network and text .. ". " .. _("Check the Wi-Fi and try again.") or text), opts.retry)
     end
 end
 
@@ -251,7 +253,7 @@ function Overleaf:failureReason(session, key, err)
     if self:checkLoginEnded(session, key) then
         return _("your Overleaf login has ended; connect again from the Overleaf menu")
     end
-    return err
+    return (reason(err))
 end
 
 --- Runs action(session), keeps the session, and reports a failure with
@@ -417,7 +419,7 @@ function Overleaf:addCredential(text)
         if not me then
             logger.info("Overleaf: could not log in:", err)
             if err and err:find("^network error") then
-                return false, T(_("Could not reach Overleaf from this device (%1), so the cookie was not checked. Check its Wi-Fi and try again."), err)
+                return false, _("Could not reach Overleaf from this device, so the cookie was not checked. Check its Wi-Fi and try again.")
             end
             return false, _("Overleaf did not accept this cookie. It may have expired; log in again and copy a fresh one.")
         end
@@ -437,7 +439,7 @@ function Overleaf:addCredential(text)
     end
     self:keepSession(session, "guest")
     if not name then
-        return false, T(_("Could not open this sharing link: %1"), err)
+        return false, T(_("Could not open this sharing link: %1"), (reason(err)))
     end
     local links = self:read("links") or {}
     links[credential.project_id] = { token = credential.token, name = name }
@@ -520,20 +522,23 @@ function Overleaf:showAccount(on_changed)
             end,
         })
     end
+    local buttons = {
+        { { text = _("Remove from this device"), callback = remove } },
+        { { text = _("Close"), callback = function() UIManager:close(dialog) end } },
+    }
+    if account.ended then
+        table.insert(buttons, 1, { {
+            text = _("Connect again"),
+            callback = function()
+                UIManager:close(dialog)
+                self:pair()
+            end,
+        } })
+    end
     dialog = ButtonDialog:new{
         title = account.ended and T(_("The login of %1 has ended."), account.email or _("your account"))
             or T(_("Connected as %1."), account.email or _("your account")),
-        buttons = {
-            { {
-                text = account.ended and _("Connect again") or _("Connect another account"),
-                callback = function()
-                    UIManager:close(dialog)
-                    self:pair()
-                end,
-            } },
-            { { text = _("Remove from this device"), callback = remove } },
-            { { text = _("Cancel"), callback = function() UIManager:close(dialog) end } },
-        },
+        buttons = buttons,
     }
     UIManager:show(dialog)
 end
@@ -562,7 +567,7 @@ function Overleaf:showLinks(on_changed)
             end,
         } })
     end
-    table.insert(buttons, { { text = _("Cancel"), callback = function() UIManager:close(dialog) end } })
+    table.insert(buttons, { { text = _("Close"), callback = function() UIManager:close(dialog) end } })
     dialog = ButtonDialog:new{ title = _("Projects added by sharing link"), buttons = buttons }
     UIManager:show(dialog)
 end

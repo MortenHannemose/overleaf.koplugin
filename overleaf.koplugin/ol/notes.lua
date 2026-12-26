@@ -13,6 +13,13 @@ function Notes.isNote(item)
         and (item.overleaf_replacement or (item.note and item.note ~= "")) and true or false
 end
 
+--- Splits a comment into the line Feedback:comment() may have put in front of
+-- it ("[On: ...]", or "") and the text the user wrote.
+function Notes.splitComment(content)
+    local prefix = content:match('^%[On: ".-"%]\n') or ""
+    return prefix, content:sub(#prefix + 1)
+end
+
 --- Whether a note still has to be sent: it never was, or it is a sent
 -- comment whose note was changed since.
 function Notes.isPending(item)

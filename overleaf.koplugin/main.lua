@@ -113,6 +113,7 @@ end
 -- prompt:   { project_id, file, closed }  unsent notes left when a PDF was closed
 -- sending:  "auto", "ask" or "manual", see sending(); it replaces auto_send
 --             and ask_on_close of version 0.1.1
+-- update_explained: true once the user was told that an updated PDF starts clean
 -- line_explained: true once the user was told what the line under a note means
 -- auto_comments: true to show Overleaf comments on downloaded PDFs
 -- menu_on_word: false to open the dictionary for a single word, as in other PDFs
@@ -259,7 +260,7 @@ function Overleaf:menuItems()
     })
     if self:availableUpdate() then
         table.insert(items, {
-            text = T(_("New version of this plugin: %1"), self:availableUpdate()),
+            text = T(_("Update plugin to %1"), self:availableUpdate()),
             callback = function() self:checkForUpdate() end,
         })
     end
@@ -351,8 +352,8 @@ function Overleaf:settingsMenuItems()
             end,
         },
         {
-            text = _("Look for new versions every week"),
-            help_text = _("A new version is shown in the Overleaf menu. It is only installed if you choose to."),
+            text = _("Check for updates every week"),
+            help_text = _("An update is shown in the Overleaf menu. It is only installed if you choose to."),
             checked_func = function() return self:read("check_updates") ~= false end,
             callback = function()
                 self:save("check_updates", self:read("check_updates") == false)
@@ -365,11 +366,7 @@ function Overleaf:settingsMenuItems()
     }
     if self:isConnected() then
         table.insert(items, 1, {
-            text_func = function()
-                local account = self:read("account")
-                return account and T(account.ended and _("Account: %1 (login ended)") or _("Account: %1"),
-                    account.email or _("connected")) or _("Account and sharing links")
-            end,
+            text = _("Account and sharing links"),
             sub_item_table_func = function() return self:connectMenuItems() end,
         })
     end

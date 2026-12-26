@@ -6,6 +6,7 @@ local NetworkMgr = require("ui/network/manager")
 local ConfirmBox = require("ui/widget/confirmbox")
 local Event = require("ui/event")
 local InputDialog = require("ui/widget/inputdialog")
+local Notification = require("ui/widget/notification")
 local TextViewer = require("ui/widget/textviewer")
 local Trapper = require("ui/trapper")
 local UIManager = require("ui/uimanager")
@@ -29,9 +30,13 @@ local Overleaf = {}
 
 -- Reading existing comments ----------------------------------------------------
 
-local function authorName(message)
+--- @param short whether the first name will do
+function Overleaf:authorName(message, short)
     local user = message.user
     if type(user) == "table" then
+        local account = self:read("account")
+        if user.email and account and user.email == account.email then return _("You") end
+        if short and (user.first_name or "") ~= "" then return user.first_name end
         local name = ((user.first_name or "") .. " " .. (user.last_name or "")):gsub("^%s+", ""):gsub("%s+$", "")
         if name ~= "" then return name end
         if user.email then return user.email end
@@ -41,10 +46,10 @@ end
 
 --- Puts a thread's messages on the highlight that shows it, for
 -- showImported(); on a collaborator's comment also as its note.
-local function setMessages(item, messages)
+function Overleaf:setMessages(item, messages)
     local lines, kept = {}, {}
     for _i, message in ipairs(messages) do
-        local author = authorName(message)
+        local author = self:authorName(message)
         table.insert(lines, author .. ": " .. message.content)
         table.insert(kept, { user = { first_name = author }, content = message.content, timestamp = message.timestamp })
     end
@@ -77,7 +82,7 @@ function Overleaf:placeComments(notes, list)
     for _i, comment in ipairs(list) do
         local messages = comment.thread.messages
         if own[comment.thread_id] then
-            setMessages(own[comment.thread_id], messages) -- maybe with replies
+            self:setMessages(own[comment.thread_id], messages) -- maybe with replies
             shown = shown + 1
         elseif comment.page and comment.rects[1] then
             local page, rects = comment.page, comment.rects
@@ -99,12 +104,12 @@ function Overleaf:placeComments(notes, list)
             }
             if mine then
                 -- Without the line Feedback:comment() may have put in front.
-                item.note = messages[1].content:gsub('^%[On: ".-"%]\n', "")
+                item.note = select(2, Notes.splitComment(messages[1].content))
                 item.overleaf_sent_note = item.note
             else
                 item.overleaf_imported = true
             end
-            setMessages(item, messages)
+            self:setMessages(item, messages)
             notes.add(item)
             table.insert(added, item)
             shown = shown + 1
@@ -170,12 +175,18 @@ function Overleaf:getComments(project_id)
         if not open then document:close() end -- also tells the registry
         if not list then return end
         local shown, missed = self:placeComments(self:notesOf(record.file), list)
-        local text = T(N_("Showing 1 comment from Overleaf.", "Showing %1 comments from Overleaf.", shown), shown)
-        if missed > 0 then
-            text = text .. "\n\n" .. T(N_("1 comment has no place in this PDF, for example because its text was deleted or changed since. It is under Comments → List comments.",
-                "%1 comments have no place in this PDF, for example because their text was deleted or changed since. They are under Comments → List comments.", missed), missed)
+        if #list == 0 then
+            notify(_("This project has no open comments."))
+            return
         end
-        notify(text)
+        -- The rest can be seen on the page; this helps when it has none.
+        if shown > 0 then
+            Notification:notify(T(N_("Imported 1 comment.", "Imported %1 comments.", shown), shown), Notification.SOURCE_ALWAYS_SHOW)
+        end
+        if missed > 0 then
+            notify(T(N_("1 comment has no place in this PDF, for example because its text was deleted or changed since. It is under Comments → List comments.",
+                "%1 comments have no place in this PDF, for example because their text was deleted or changed since. They are under Comments → List comments.", missed), missed))
+        end
     end)
 end
 
@@ -219,19 +230,60 @@ function Overleaf:showComments(project_id)
                 menu:switchItemTable(title(), items, -1) -- -1: stay on this page
             end
         end
+        local account = self:read("account")
+        local function line(message)
+            return self:authorName(message, true) .. ": " .. message.content:gsub("%s+", " ")
+        end
         for _i, comment in ipairs(list) do
             local first = comment.thread.messages[1]
+            local own = places[comment.thread_id]
+            local function edited(text)
+                first.content = Notes.splitComment(first.content) .. text
+                for _j, item in ipairs(items) do
+                    if item.comment == comment then item.text = line(first) end
+                end
+                menu:switchItemTable(title(), items, -1)
+            end
+            if own and not own.overleaf_imported then
+                if not own.overleaf_replacement then
+                    comment.edit = function() self:editNote(own, edited) end
+                end
+            elseif account and account.email and type(first.user) == "table" and first.user.email == account.email then
+                comment.edit = function() self:editOnOverleaf(project_id, comment, edited) end
+            end
             table.insert(items, {
                 comment = comment,
-                text = first.content:gsub("%s+", " "),
+                text = line(first),
                 mandatory = comment.page and T(_("p. %1"), comment.page)
-                    or comment.not_found and _("not found in PDF") or authorName(first),
+                    or comment.not_found and _("not found in PDF") or nil,
                 callback = function()
                     self:showThread(project_id, comment, key == "account", menu, removeFromList)
                 end,
             })
         end
         menu = showMenu(title(), items)
+    end)
+end
+
+--- Changes the user's own comment that is not on the open PDF.
+-- @param on_saved function(text)
+function Overleaf:editOnOverleaf(project_id, comment, on_saved)
+    local message = comment.thread.messages[1]
+    local prefix, text = Notes.splitComment(message.content)
+    local function save(note)
+        self:runOnline(function(progress)
+            progress(_("Changing the comment…"))
+            local done = self:try(self:accountSession(), "account", _("Could not change the comment: %1"), function(session)
+                return session:editMessage(project_id, comment.thread_id, message.id, prefix .. note)
+            end, { retry = function() save(note) end })
+            if done then
+                Trapper:clear()
+                on_saved(note)
+            end
+        end)
+    end
+    self:askForNote(_("Edit comment"), text, function(note)
+        if note and note ~= text then save(note) end
     end)
 end
 
@@ -259,8 +311,8 @@ function Overleaf:changeImported(project_id, thread_id, change)
 end
 
 --- Shows the thread when a comment that is on Overleaf is tapped on the PDF,
--- instead of KOReader's note window, to reply or resolve from there; and the
--- suggestion when a suggested edit is tapped. KOReader has no
+-- instead of KOReader's note window, to reply or resolve from there; and lets
+-- the user change a note or suggested edit that is not. KOReader has no
 -- hook for this, so its function is wrapped; without that function (it was
 -- renamed before), tapping shows the normal note window.
 function Overleaf:addThreadOnTap()
@@ -275,10 +327,13 @@ function Overleaf:addThreadOnTap()
                     self:editSuggestion(nil, item.text, item.overleaf_source, nil, item)
                     return true
                 elseif project_id and item.overleaf_thread then
-                    self:showImported(project_id, item, function() original(this, index) end)
+                    self:showImported(project_id, item)
                     return true
                 elseif project_id and item.overleaf_replacement then
                     self:showSentSuggestion(item)
+                    return true
+                elseif project_id and Notes.isNote(item) then
+                    self:editNote(item)
                     return true
                 end
                 return original(this, index, ...)
@@ -292,8 +347,7 @@ end
 --- Shows the thread of a comment on the open PDF as last known, and again
 -- when Overleaf turns out to have replies. That asks for the threads only, so
 -- it does not take longer in a project with many comments on many pages.
--- @param edit function() opening KOReader's own window for the note
-function Overleaf:showImported(project_id, item, edit)
+function Overleaf:showImported(project_id, item)
     local own = not item.overleaf_imported
     local function current()
         local messages = {}
@@ -310,7 +364,8 @@ function Overleaf:showImported(project_id, item, edit)
             resolved = item.overleaf_resolved,
             approximate = item.overleaf_approximate,
             rough = item.overleaf_rough,
-            edit = own and not item.overleaf_replacement and edit or nil,
+            edit = own and not item.overleaf_replacement and not item.overleaf_resolved
+                and function() self:editNote(item) end or nil,
         }
     end
     local can_write = self:read("account") ~= nil
@@ -326,7 +381,7 @@ function Overleaf:showImported(project_id, item, edit)
         if not thread or not thread.messages then return { gone = true } end
         local messages = {}
         for _i, message in ipairs(thread.messages) do
-            table.insert(messages, { user = { first_name = authorName(message) },
+            table.insert(messages, { user = { first_name = self:authorName(message) },
                 content = message.content, timestamp = message.timestamp })
         end
         return { messages = messages, resolved = thread.resolved and true or false }
@@ -340,7 +395,7 @@ function Overleaf:showImported(project_id, item, edit)
                 if not known or known.content ~= message.content then changed = true end
             end
             if before ~= #answer.messages then changed = true end
-            setMessages(item, answer.messages)
+            self:setMessages(item, answer.messages)
         end
         item.overleaf_resolved = (answer.gone or answer.resolved) and true or nil
         if changed and shown.viewer then
@@ -407,10 +462,7 @@ function Overleaf:askToResolve(project_id, deleted)
                 end
                 return true
             end, { retry = resolve })
-            if done then
-                Trapper:clear()
-                notify(_("Resolved."), 2)
-            end
+            if done then Trapper:clear() end
         end)
     end
     if not self:canSend() or not NetworkMgr:isConnected() then
@@ -433,7 +485,7 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
     local thread = comment.thread
     local lines = { "“" .. comment.quoted .. "”", "" }
     for _i, message in ipairs(thread.messages) do
-        table.insert(lines, authorName(message) .. " · " .. when((message.timestamp or 0) / 1000))
+        table.insert(lines, self:authorName(message) .. " · " .. when((message.timestamp or 0) / 1000))
         table.insert(lines, message.content)
         table.insert(lines, "")
     end
@@ -452,10 +504,10 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
     end
 
     local viewer
-    local function act(label, action, on_success)
+    local function act(label, message, action, on_success)
         self:runOnline(function(progress)
             progress(label)
-            if self:try(self:accountSession(), "account", _("That did not work: %1"), action) then
+            if self:try(self:accountSession(), "account", message, action) then
                 Trapper:clear()
                 UIManager:close(viewer)
                 on_success()
@@ -478,14 +530,14 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
                         -- The dialog stays until the reply is sent, so the
                         -- text is not lost when that fails.
                         dialog:onCloseKeyboard()
-                        act(_("Sending reply…"), function(session)
+                        act(_("Sending reply…"), _("Could not send the reply: %1"), function(session)
                             return session:postMessage(project_id, comment.thread_id, text)
                         end, function()
                             UIManager:close(dialog)
                             table.insert(thread.messages,
                                 { user = { first_name = _("You") }, content = text, timestamp = os.time() * 1000 })
                             self:changeImported(project_id, comment.thread_id, function(item)
-                                setMessages(item, thread.messages)
+                                self:setMessages(item, thread.messages)
                             end)
                             self:showThread(project_id, comment, can_write, list_menu, on_resolved)
                         end)
@@ -502,12 +554,11 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
             text = _("Resolve this comment on Overleaf? It then disappears from the open comments, for your collaborators too."),
             ok_text = _("Resolve"),
             ok_callback = function()
-                act(_("Resolving…"), function(session)
+                act(_("Resolving…"), _("Could not resolve the comment: %1"), function(session)
                     return resolveThread(session, project_id, comment.thread_id, comment.doc_id)
                 end, function()
                     self:changeImported(project_id, comment.thread_id, function(item, notes) notes.remove(item) end)
                     if on_resolved then on_resolved(comment) end
-                    notify(_("Resolved."), 2)
                 end)
             end,
         })
@@ -526,27 +577,26 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
     end
     if can_write then
         table.insert(row, { text = _("Reply"), callback = reply })
+        if comment.edit then
+            table.insert(row, {
+                text = _("Edit"),
+                callback = function()
+                    comment.used = true
+                    UIManager:close(viewer)
+                    comment.edit()
+                end,
+            })
+        end
         if not comment.resolved then
             table.insert(row, { text = _("Resolve"), callback = resolve })
         end
     end
     table.insert(row, { text = _("Close"), callback = function() UIManager:close(viewer) end })
 
-    local rows = { row }
-    if comment.edit then
-        table.insert(rows, 1, { {
-            text = _("Edit or delete my note"),
-            callback = function()
-                comment.used = true
-                UIManager:close(viewer)
-                comment.edit()
-            end,
-        } })
-    end
     viewer = TextViewer:new{
         title = comment.page and T(_("Comment · p. %1"), comment.page) or _("Comment"),
         text = table.concat(lines, "\n"),
-        buttons_table = rows,
+        buttons_table = { row },
     }
     comment.viewer = viewer
     local on_close_widget = viewer.onCloseWidget

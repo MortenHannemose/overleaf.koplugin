@@ -44,11 +44,11 @@ end
 --- Looks for a new version now, and offers to install it.
 function Overleaf:checkForUpdate()
     self:runOnline(function(progress)
-        progress(_("Looking for a new version…"))
+        progress(_("Checking for updates…"))
         local release, err = Updater.latest(Session:new{})
         Trapper:clear()
         if not release then
-            failed(T(_("Could not look for a new version: %1"), err), function() self:checkForUpdate() end)
+            failed(T(_("Could not check for updates: %1"), err), function() self:checkForUpdate() end)
             return
         end
         self:save("update", { checked = os.time(), version = release.version })
