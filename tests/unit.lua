@@ -633,6 +633,7 @@ do
         return setmetatable({ acks = {}, url = "/x?a", next_ack_id = 1, session = {
             request = function(_s, method, _u, opts)
                 if method == "POST" then posted[#posted + 1] = opts.body return 200, "1" end
+                if not polls[1] then return nil, "network error: closed" end
                 return 200, table.remove(polls, 1)
             end,
             sendAndLeave = function(_s, _path, body) left = body end,
@@ -646,11 +647,25 @@ do
     eq("asked for in one request", #Realtime._splitPackets(posted[1]), 2)
     eq("progress", table.concat(seen, " "), "0 1")
     eq("nothing to ask", #open():joinDocs({}), 0)
-    local _none, why = open(ack(1, "a")):joinDocs({ "d1", "d2" }, function(count) return count < 1 end)
-    eq("cancelled", why, "cancelled")
-    _none, why = open('6:::1+[{"message":"no"}]'):joinDocs({ "d1", "d2" })
+    local _none, why = open('6:::1+[{"message":"no"}]'):joinDocs({ "d1", "d2" })
     eq("one refused", why, "Overleaf rejected the request: no")
     rt:close(); eq("says goodbye", left, "0::")
+
+    -- Whether a change was applied is said after the answer to it
+    local function change(...) local channel = open(...); return channel, channel:applyUpdate("d1", 1, {}) end
+    local function event(name, args) return '5:::{"name":"' .. name .. '","args":' .. args .. '}' end
+    local applied = event("otUpdateApplied", '[{"v":2,"doc":"d1"}]')
+    local channel, ok = change("6:::1+[null]", applied)
+    eq("applied", ok, true); eq("waited for it", #polls, 0); eq("and heard it", channel.no_verdicts, nil)
+    channel, ok = change(Realtime._joinPackets({ applied, "6:::1+[null]" }))
+    eq("applied, before the answer", ok and channel.no_verdicts, nil)
+    channel, ok, why = change("6:::1+[null]", "7:::1+0")
+    eq("refused", ok, nil); eq("refused: why", why, "Overleaf did not accept the change")
+    channel, ok = change("7:::1+0"); eq("refused at once", ok, nil)
+    channel, ok = change("6:::1+[null]", event("otUpdateApplied", '[{"v":2,"doc":"d1","op":[]}]'), applied)
+    eq("not a collaborator's change", ok and #polls, 0)
+    channel, ok = change("6:::1+[null]") -- then nothing: the connection fails
+    eq("nothing said: taken as applied", ok and channel.no_verdicts, true)
 end
 
 -- The token for writes is kept, and replaced when Overleaf rejects it

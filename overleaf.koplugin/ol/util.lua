@@ -12,7 +12,6 @@ local M = {}
 
 -- LuaJSON (KOReader's "json" module) decodes null to this marker value.
 local json_null = json.util.null
-M.json_null = json_null
 
 function M.jsonEncode(value)
     return json.encode(value)

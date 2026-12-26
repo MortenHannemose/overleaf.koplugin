@@ -16,6 +16,9 @@ local util = require("ol/util")
 
 local FRAME_MARKER = "\239\191\189" -- U+FFFD separates packets in one response
 
+-- Seconds to wait for word that a change was applied; it usually takes less than one.
+local APPLY_TIMEOUT = 8
+
 local Realtime = {}
 Realtime.__index = Realtime
 
@@ -88,11 +91,12 @@ function Realtime:connect(session, project_id)
 end
 
 --- Waits for the next batch of packets and processes them.
-function Realtime:poll()
+-- @param timeout optional, in seconds
+function Realtime:poll(timeout)
     if self.closed then
         return nil, self.close_reason or "the editing channel was closed"
     end
-    local code, body = self.session:request("GET", self.url .. "&t=" .. os.time(), { timeout = 40 })
+    local code, body = self.session:request("GET", self.url .. "&t=" .. os.time(), { timeout = timeout or 40 })
     if not code then return nil, body end
     if code ~= 200 then
         return nil, "the editing channel failed (HTTP " .. code .. ")"
@@ -123,6 +127,9 @@ function Realtime:handlePacket(packet)
             local reason = args[1] and args[1].message
             self.close_reason = "Overleaf refused the connection"
                 .. (reason and (": " .. tostring(reason)) or "")
+        elseif event.name == "otUpdateApplied" then
+            -- Without `op` it is about a change of our own.
+            if args[1] and util.isNull(args[1].op) then self.applied = args[1].doc end
         elseif event.name == "forceDisconnect" then
             self.closed = true
             self.close_reason = "Overleaf closed the editing channel"
@@ -153,7 +160,7 @@ end
 --- Calls a remote function once for each list of arguments, all in one
 -- request, and waits for the answers.
 -- @param progress optional function(number of answers so far), called while
---   waiting; returning false cancels
+--   waiting
 -- @return list of the answers' argument lists (without the leading error
 --   slot), or nil + error message
 function Realtime:callAll(name, calls, progress)
@@ -185,7 +192,7 @@ function Realtime:callAll(name, calls, progress)
             end
         end
         if count == #calls then return answers end
-        if progress and progress(count) == false then return nil, "cancelled" end
+        if progress then progress(count) end
         if os.time() > deadline then
             return nil, "Overleaf did not answer in time"
         end
@@ -254,8 +261,25 @@ function Realtime:applyUpdate(doc_id, version, ops, tracked)
     if tracked then
         update.meta = { tc = util.randomHex(18) }
     end
+    self.applied = nil
     local answer, err = self:call("applyOtUpdate", { doc_id, update })
     if not answer then return nil, err end
+    return self:waitUntilApplied(doc_id)
+end
+
+--- The answer to a change only says that Overleaf received it; whether it was
+-- applied comes with it or later. When Overleaf refuses a change, it closes
+-- the channel. When nothing comes, the change counts as applied: it nearly
+-- always is, and sending it again could make it twice.
+-- @return true, or nil + message when Overleaf refused the change
+function Realtime:waitUntilApplied(doc_id)
+    local deadline = os.time() + APPLY_TIMEOUT
+    while self.applied ~= doc_id and not self.no_verdicts do
+        local ok = self:poll(APPLY_TIMEOUT)
+        if self.closed then return nil, "Overleaf did not accept the change" end
+        -- Do not wait again for every other note.
+        if not ok or os.time() >= deadline then self.no_verdicts = true end
+    end
     return true
 end
 

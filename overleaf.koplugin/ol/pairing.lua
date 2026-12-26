@@ -326,11 +326,9 @@ local function serve(handler, texts, on_close)
             server:stop()
             openFirewall("D")
             UIManager:allowStandby()
-            Pairing.screen = nil
             if on_close then on_close() end
         end,
     }
-    Pairing.screen = screen
     UIManager:show(screen)
     return true
 end

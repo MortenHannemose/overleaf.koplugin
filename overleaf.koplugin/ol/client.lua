@@ -372,14 +372,15 @@ function Session:projectName(project_id)
     return name
 end
 
---- Asks Overleaf to compile the project.
--- @return { pdf_url, build, clsi_server } or nil + message
--- @param main_file optional path of a .tex file to build instead of the
---   project's main file, for this compile only
+--- Stops a compile that is running.
 function Session:stopCompile(project_id)
     return self:write("POST", "/project/" .. project_id .. "/compile/stop", { timeout = 10, json = {} })
 end
 
+--- Asks Overleaf to compile the project.
+-- @param main_file optional path of a .tex file to build instead of the
+--   project's main file, for this compile only
+-- @return { pdf_url, size, build, clsi_server } or nil + message
 function Session:compile(project_id, main_file)
     local data, err = self:write("POST", "/project/" .. project_id .. "/compile", {
         timeout = 300,
