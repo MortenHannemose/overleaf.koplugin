@@ -3,6 +3,7 @@ Part of the plugin (see main.lua): the account and sharing links, and running
 network jobs with them.
 ]]
 
+local DataStorage = require("datastorage")
 local ButtonDialog = require("ui/widget/buttondialog")
 local ConfirmBox = require("ui/widget/confirmbox")
 local InfoMessage = require("ui/widget/infomessage")
@@ -322,7 +323,10 @@ function Overleaf:stoppableProgress()
         shown_at = os.time()
         Trapper:clear()
         close()
-        dialog = stopDialog(text, function() stopped = true end)
+        dialog = stopDialog(text, function()
+            stopped = true
+            close() -- also when the job has failed and does not come back
+        end)
         UIManager:show(dialog)
         UIManager:forceRePaint()
         -- Let KOReader handle a tap on Stop before going on.
@@ -340,7 +344,41 @@ function Overleaf:stoppableProgress()
     return show, close
 end
 
---- Runs action(session) inside runOnline(), with a message that has a Stop button.
+--- A way for a subprocess to change the text of a message: through a file.
+-- @return report(text), for the subprocess; start(dialog) and stop(), here
+local function textChannel()
+    local path = DataStorage:getSettingsDir() .. "/overleaf.progress"
+    local reported_at, shown, dialog
+    local function update()
+        local f = io.open(path)
+        local text = f and f:read("*a"):match("^(.*)\n$") -- all of it is there
+        if f then f:close() end
+        if text and text ~= shown then
+            shown = text
+            dialog:setTitle(text)
+        end
+        UIManager:scheduleIn(1, update)
+    end
+    return function(text)
+        if reported_at == os.time() then return end
+        reported_at = os.time()
+        local f = io.open(path, "w")
+        if f then
+            f:write(text, "\n")
+            f:close()
+        end
+    end, function(widget)
+        dialog = widget
+        os.remove(path)
+        UIManager:scheduleIn(1, update)
+    end, function()
+        UIManager:unschedule(update)
+        os.remove(path)
+    end
+end
+
+--- Runs action(session, report) inside runOnline(), with a message that has a
+-- Stop button. report(text) changes the message, at most once a second.
 -- @return what action returned, or nil + message ("cancelled" when stopped)
 function Overleaf:runStoppable(session, text, action)
     Trapper:clear()
@@ -351,12 +389,16 @@ function Overleaf:runStoppable(session, text, action)
     end)
     UIManager:show(dialog)
     UIManager:forceRePaint()
-    local completed, output = Trapper:dismissableRunInSubprocess(function()
-        return runApart(session, action)
-    end, dialog, true)
+    local report, startUpdates, stopUpdates = textChannel()
+    local function run()
+        return runApart(session, function(own) return action(own, report) end)
+    end
+    startUpdates(dialog)
+    local completed, output = Trapper:dismissableRunInSubprocess(run, dialog, true)
+    stopUpdates()
     if not completed and not stopped then
         logger.warn("Overleaf: could not start a subprocess")
-        completed, output = true, runApart(session, action)
+        completed, output = true, run()
     end
     dialog.dismiss_callback = nil
     UIManager:close(dialog)

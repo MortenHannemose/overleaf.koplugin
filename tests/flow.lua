@@ -12,12 +12,15 @@ local placement
 local press_stop, stopped_compiles = nil, 0
 local shown, online, reply = {}, true, "expired"
 local function any() local t = {}; return setmetatable(t, {__index=function() return function() end end}) end
+local missing = {} -- files that are not there
 local later -- when set, collects scheduled functions instead of running them
 local function runLater() local list=later; later=nil; for _,f in ipairs(list) do f() end end
 local function widget(kind) return { new=function(_, o) o.kind=kind; return o end } end
 local gettext = setmetatable({ngettext=function(a,b,n) return n==1 and a or b end},{__call=function(_,s) return s end})
+local running = {} -- scheduled functions, which may schedule themselves again
 local ui = { show=function(_,w) shown[#shown+1]=w end, nextTick=function(_,f) f() end,
-  scheduleIn=function(_,_t,f) if later then later[#later+1]=f else f() end end,
+  scheduleIn=function(_,_t,f) if later then later[#later+1]=f elseif not running[f] then running[f]=true f() running[f]=nil end end,
+  unschedule=function() end,
   close=function(_,w) w.is_closed=true; if w.onCloseWidget then w:onCloseWidget() end if w.dismiss_callback then w.dismiss_callback() end end, setDirty=function() end, forceRePaint=function() end }
 local store
 local registered = {}
@@ -47,7 +50,7 @@ local mods = {
  ["ui/widget/inputdialog"]={ input_face={size=20}, new=function(_,o) o.kind="input"; o.onShowKeyboard=function() end; o.onCloseKeyboard=function() end; o.getInputText=function() return o.typed end; return o end }, datastorage={ getSettingsDir=function() return "." end },
  ["ol/pairing"]={ share=function(_,_t,_text,_f,remark) shown[#shown+1]={kind="share",text=remark} return true end },
  ["apps/filemanager/filemanagerutil"]={ abbreviate=function(x) return x end },
- ["libs/libkoreader-lfs"]={ attributes=function() return "file" end },
+ ["libs/libkoreader-lfs"]={ attributes=function(f) return not missing[f] and "file" or nil end },
  util={ getSafeFilename=function(x) return x end, cleanupSelectedText=function(x) return x end, arrayContains=function(t,x) for _,v in ipairs(t) do if v==x then return true end end end },
  ["ol/client"]={ new=function(_,state)
    local s={state=state,changed=false}
@@ -203,13 +206,13 @@ p=fresh{reply="ok"}; store.auto_comments=true; note=p.ui.annotation.annotations[
 local kept,reloaded={text="t2",note="n2",page=1}; p.ui.annotation.annotations[2]=kept
 p.ui.bookmark={removeItem=function(_,x) for i,y in ipairs(p.ui.annotation.annotations) do if x==y then table.remove(p.ui.annotation.annotations,i) end end end}
 p.ui.reloadDocument=function() reloaded=true end
-store.projects.p.build="b1"; p:download("p","n",true)
+store.projects.p.build="b1"; p:download("p","n",{asked=true})
 check("updated", reloaded and store.projects.p.build=="b2" and #p.ui.annotation.annotations==1 and kept.overleaf_build=="b1")
-p=fresh{reply="offline"}; p:download("p","n",true); check("failed update reported", last().text=="Could not get the PDF: no pdf" and last().ok_text=="Try again")
+p=fresh{reply="offline"}; p:download("p","n",{asked=true}); check("failed update reported", last().text=="Could not get the PDF: no pdf" and last().ok_text=="Try again")
 reply="ok"; local again_id; p.download=function(_,id,_n,skip) again_id=skip and id end; last().ok_callback(); check("tried again", again_id=="p")
-p=fresh{reply="ok"}; press_stop=true; p:download("p","n",true); press_stop=nil
+p=fresh{reply="ok"}; press_stop=true; p:download("p","n",{asked=true}); press_stop=nil
 check("compile stopped", #shown==1 and shown[1].kind=="buttons" and shown[1].is_closed and stopped_compiles==1 and store.projects.p.build==nil and not p.busy)
-fork_fails=true; p:download("p","n",true); fork_fails=nil; check("compiles without a subprocess", store.projects.p.build=="b2")
+fork_fails=true; p:download("p","n",{asked=true}); fork_fails=nil; check("compiles without a subprocess", store.projects.p.build=="b2")
 p=fresh{reply="offline"}; p:showProjects(); check("no list: try again", #shown==1 and shown[1].ok_text=="Try again")
 store.links={a={name="Zoo"},b={name="ant"}}; shown={}; p:showProjects(); check("links listed below it, sorted", shown[1].kind=="menu" and shown[1].item_table[1].text=="ant" and shown[2].ok_text=="Try again")
 p=fresh{reply="offline"}; p:sendNotes("p"); check("sending: try again", last().ok_text=="Try again"); reply="ok"; last().ok_callback(); check("sent then", #p:pendingNotes()==0)
@@ -262,7 +265,7 @@ p:notesOf("/x/a.pdf").remove(p.ui.annotation.annotations[2]); check("removes by 
 asked=nil; p:notesOf("/x/a.pdf").remove(plain()); check("already gone", asked==nil and not p.removing)
 -- Messages after updating the open PDF come from the new instance
 p=fresh{reply="ok"}; p.ui.annotation.annotations={}; store.auto_comments=true; opens(p); local load_=mods["ol/comments"].load; mods["ol/comments"].load=function() return nil end
-p:download("p","n",true); check("says it after the reload", last().text:find("were not imported",1,true)); mods["ol/comments"].load=load_
+p:download("p","n",{asked=true}); check("says it after the reload", last().text:find("were not imported",1,true)); mods["ol/comments"].load=load_
 local asked_on; reader.instance.overleaf.getComments=function(s) asked_on=s end; last().ok_callback(); check("tries again on the new instance", asked_on==reader.instance.overleaf and p.gone)
 os.rename=real_rename; reader.instance={overleaf={currentProject=function() return "p" end,getComments=function() end}}
 -- The first menu
@@ -374,7 +377,7 @@ local function update(auto, load)
   q.notesOf=function(s,f,closed) if closed then return {annotations=placed,add=function(i) placed[#placed+1]=i end,remove=function() end,save=function() end} end return real(s,f) end
   new_pdf={getPageCount=function() return 1 end,close=function() end}; mods["ol/comments"].load=load
   os.rename=function() return true end; q.ui.reloadDocument=function(_,swap) swap() end
-  reader.instance={overleaf=q}; q:download("p","n",true); os.rename=rename; mods["ol/comments"].load=original
+  reader.instance={overleaf=q}; q:download("p","n",{asked=true}); os.rename=rename; mods["ol/comments"].load=original
   return placed end
 local placed=update(nil)
 check("clean: only the unsent note stays", #placed==0 and #notes==1 and notes[1].note=="unsent" and last().text:find("not on this new PDF",1,true))
@@ -454,7 +457,7 @@ local dir=os.tmpname(); os.remove(dir); os.execute("mkdir "..dir)
 p=fresh(); store.projects.p.file=dir.."/a.pdf"; p.ui.document.file=dir.."/a.pdf"; p:exportNotes("p")
 check("export says login ended", last().kind=="share" and last().text:find("login has ended",1,true))
 online=false; p:exportNotes("p"); online=true
-check("export says no wifi", last().kind=="share" and last().text:find("no Wi-Fi",1,true))
+check("export says no wifi", last().kind=="share" and last().text:find("Wi-Fi is off",1,true))
 os.remove(dir.."/n - notes.txt"); os.remove(dir)
 -- Offline, the project list says so
 p=fresh(); store.listing={{id="p",name="n",updated="old"}}; online=false; p:showProjects(); online=true
@@ -463,20 +466,55 @@ check("offline list says so", last().kind=="menu" and last().text:find("(offline
 local connect=mods["ol/realtime"].connect
 mods["ol/realtime"].connect=function() return {rootDocId=function() return "a" end,close=function() end,
   docs=function() return {{id="a",path="main.tex"},{id="b",path="other.tex"},{id="c",path="x.bib"}} end} end
-local compiled
-local function choosing(main_file) p=fresh{reply="ok"}; store.projects.p.main_file=main_file; compiled=0
-  p.download=function() compiled=compiled+1 end; p:chooseMainFile("p"); return last().item_table end
+local compiled, chosen
+local function choosing(main_file,dont) p=fresh{reply="ok"}; store.projects.p.main_file=main_file; compiled=0
+  if not dont then p.download=function(_,_id,_n,o) compiled=compiled+1; chosen=o.main_file end end; p:chooseMainFile("p"); return last().item_table end
 local files=choosing(); check("main file listed once", #files==2 and files[1].text=="As on Overleaf (main.tex)" and files[2].text=="other.tex")
 files[1].callback(); check("same main file: nothing", compiled==0)
-files=choosing(); files[2].callback(); check("other main file: downloads", compiled==1 and store.projects.p.main_file=="other.tex")
+files=choosing(); files[2].callback(); check("other main file: downloads", compiled==1 and chosen=="other.tex")
 files=choosing("other.tex"); check("ticks the chosen one", files[2].mandatory=="✓" and not files[1].mandatory)
 files[2].callback(); check("chosen again: nothing", compiled==0)
-files[1].callback(); check("back to Overleaf's", compiled==1 and store.projects.p.main_file==nil)
+files[1].callback(); check("back to Overleaf's", compiled==1 and chosen==false)
 files=choosing("main.tex"); check("chosen the same as Overleaf's", files[1].mandatory=="✓")
+-- It counts only once there is a PDF of it
+files=choosing(nil,true); files[2].callback(); check("asks about unsent notes first", last().kind=="buttons" and store.projects.p.main_file==nil)
+press_stop=true; last().buttons[2][1].callback(); press_stop=nil; check("stopped: main file not changed", store.projects.p.main_file==nil)
+files=choosing(nil,true); files[2].callback(); last().buttons[2][1].callback(); check("updated: main file changed", store.projects.p.main_file=="other.tex" and store.projects.p.build=="b2")
+files=choosing("other.tex",true); files[1].callback(); last().buttons[2][1].callback(); check("updated: back to Overleaf's", store.projects.p.main_file==nil)
 mods["ol/realtime"].connect=connect
 -- A long job here can be stopped
 p=fresh(); local steps=0
 coroutine.wrap(function() local show,close=p:stoppableProgress()
   check("goes on", show("one")==true); last().buttons[1][1].callback(); check("stops", show("two")==false); close(); steps=1 end)()
 check("stopped, and closed", steps==1 and last().is_closed)
+p=fresh(); local stuck; p:runOnline(function() p:stoppableProgress()("x"); stuck=last(); error("failed") end)
+stuck.buttons[1][1].callback(); check("Stop closes it after an error", stuck.is_closed)
+-- A subprocess can change the message
+p=fresh{reply="ok"}; local titles={}; local real=mods["ui/trapper"].dismissableRunInSubprocess
+mods["ui/trapper"].dismissableRunInSubprocess=function(_,task,dialog) dialog.setTitle=function(_,t) titles[#titles+1]=t end
+  local answer=task(); runLater(); return true,answer end
+p:runOnline(function() later={}; p:runStoppable(p:accountSession(),"start",function(_,report) report("file 3 of 12") return {} end) end)
+mods["ui/trapper"].dismissableRunInSubprocess=real; check("shows the count", #titles==1 and titles[1]=="file 3 of 12")
+check("no file left behind", io.open("./overleaf.progress")==nil)
+-- The first PDF of a project is never saved over another file
+p=fresh(); store.download_dir="/books"; missing={["/books/Thesis.pdf"]=true}
+check("own name when free", p:newFile("0123456789","Thesis")=="/books/Thesis.pdf")
+store.projects.p.file="/books/Thesis.pdf"; check("not over another project", p:newFile("0123456789","Thesis")=="/books/Thesis 456789.pdf")
+store.projects={}; missing={}; check("not over the user's file", p:newFile("0123456789","Thesis")=="/books/Thesis 456789.pdf")
+-- A PDF that was moved in KOReader is still the project's
+local function opened(file,noted) p=fresh(); p.ui.document.file=file; local kept={overleaf_project=noted}
+  p.ui.doc_settings={readSetting=function(_,k) return kept[k] end,saveSetting=function(_,k,v) kept[k]=v end}; p:recognizeMovedFile(); return kept end
+check("project noted with the PDF", opened("/x/a.pdf").overleaf_project=="p")
+missing={["/x/a.pdf"]=true}; opened("/y/b.pdf","p"); check("moved PDF recognized", p:currentProject()=="p")
+missing={}; opened("/y/b.pdf","p"); check("a copy is not", p:currentProject()==nil and store.projects.p.file=="/x/a.pdf")
+opened("/y/b.pdf"); check("other books are not", p:currentProject()==nil)
+-- The words around a note made on an older PDF are not those around it now
+p=fresh(); local boxes={{x=0,y=0,w=1,h=1}}
+p.ui.document.getTextBoxes=function() return {{{word="w",x0=0,y0=0,x1=1,y1=1},{word="next",x0=2,y0=0,x1=3,y1=1}}} end
+local contextFor=p:contextFinder("/x/a.pdf","b2")
+check("words around a note", contextFor({page=1,pboxes=boxes})~=nil); check("none for an older PDF", contextFor({page=1,pboxes=boxes,overleaf_build="b1"})==nil)
+-- Why the text is not the source, as a sentence
+p=fresh{reply="ok"}; local open=mods["ol/feedback"].open; mods["ol/feedback"].NOT_FOUND="nf"
+mods["ol/feedback"].open=function() return {close=function() end,source=function() return nil,"nf" end} end
+p:suggestEdit({selected_text={}},"word"); check("not found, as a sentence", last().description:find("because this passage was not found there.",1,true)); mods["ol/feedback"].open=open
 print(n.." checks, "..fails.." failed"); os.exit(fails==0 and 0 or 1)

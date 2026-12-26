@@ -5,6 +5,7 @@ downloading PDFs.
 
 local ButtonDialog = require("ui/widget/buttondialog")
 local ConfirmBox = require("ui/widget/confirmbox")
+local DocSettings = require("docsettings")
 local InfoMessage = require("ui/widget/infomessage")
 local NetworkMgr = require("ui/network/manager")
 local Trapper = require("ui/trapper")
@@ -250,11 +251,9 @@ function Overleaf:chooseMainFile(project_id)
         local menu
         local function choose(main_file)
             UIManager:close(menu)
-            if main_file == current then return end
-            local projects = self:read("projects")
-            projects[project_id].main_file = main_file
-            self:save("projects", projects)
-            self:download(project_id)
+            if main_file ~= current then
+                self:download(project_id, nil, { main_file = main_file or false })
+            end
         end
         local items = { {
             text = root and T(_("As on Overleaf (%1)"), root) or _("As on Overleaf"),
@@ -302,177 +301,201 @@ function Overleaf:explainNotes(project_id)
     notify(text)
 end
 
---- Downloads the latest PDF. If the existing copy has unsent notes, first
--- offers to send them, because a new PDF can move highlights onto the
--- wrong text. Highlights without a note are removed, which it says first.
-function Overleaf:download(project_id, name, skip_check)
-    local record = (self:read("projects") or {})[project_id]
-    if not skip_check and record and record.file and lfs.attributes(record.file, "mode") == "file" then
-        local annotations = self:notesOf(record.file).annotations
-        local pending = Notes.pendingNotes(annotations)
-        local plain = 0
-        for _i, item in ipairs(annotations) do
-            if Notes.isPlainHighlight(item) then plain = plain + 1 end
-        end
-        local about_plain = plain > 0
-            and T(N_("1 highlight without a note will be removed.", "%1 highlights without a note will be removed.", plain), plain)
-        if #pending > 0 then
-            local dialog
-            local buttons = {}
-            if self:canComment(project_id) then
-                table.insert(buttons, { {
-                    text = N_("Send it, then update", "Send them, then update", #pending),
-                    callback = function()
-                        UIManager:close(dialog)
-                        self:sendNotes(project_id, function(all_sent)
-                            if all_sent then self:download(project_id, name, true) end
-                        end)
-                    end,
-                } })
-            end
-            table.insert(buttons, { {
-                text = _("Update anyway"),
-                callback = function()
-                    UIManager:close(dialog)
-                    self:download(project_id, name, true)
-                end,
-            } })
-            table.insert(buttons, { {
-                text = _("Cancel"),
-                callback = function() UIManager:close(dialog) end,
-            } })
-            dialog = ButtonDialog:new{
-                title = T(N_("1 note on this PDF has not been sent to Overleaf. In the new version, its highlight may sit on the wrong text.", "%1 notes on this PDF have not been sent to Overleaf. In the new version, their highlights may sit on the wrong text.", #pending), #pending)
-                    .. (about_plain and "\n\n" .. about_plain or ""),
-                buttons = buttons,
-            }
-            UIManager:show(dialog)
-            return
-        elseif about_plain then
+--- Before an update, offers to send unsent notes, because a new PDF can move
+-- highlights onto the wrong text, and says how many highlights without a note
+-- will be removed.
+-- @param update function() going on with the update
+-- @return true when something was asked
+function Overleaf:askBeforeUpdate(project_id, file, update)
+    local annotations = self:notesOf(file).annotations
+    local pending = #Notes.pendingNotes(annotations)
+    local plain = 0
+    for _i, item in ipairs(annotations) do
+        if Notes.isPlainHighlight(item) then plain = plain + 1 end
+    end
+    local about_plain = plain > 0
+        and T(N_("1 highlight without a note will be removed.", "%1 highlights without a note will be removed.", plain), plain)
+    if pending == 0 then
+        if about_plain then
             UIManager:show(ConfirmBox:new{
                 text = _("Update this PDF?") .. "\n\n" .. about_plain,
                 ok_text = _("Update"),
-                ok_callback = function() self:download(project_id, name, true) end,
+                ok_callback = update,
             })
-            return
         end
+        return plain > 0
+    end
+
+    local dialog
+    local function button(text, action)
+        return { {
+            text = text,
+            callback = function()
+                UIManager:close(dialog)
+                if action then action() end
+            end,
+        } }
+    end
+    local buttons = { button(_("Update anyway"), update), button(_("Cancel")) }
+    if self:canComment(project_id) then
+        table.insert(buttons, 1, button(N_("Send it, then update", "Send them, then update", pending), function()
+            self:sendNotes(project_id, function(all_sent)
+                if all_sent then update() end
+            end)
+        end))
+    end
+    dialog = ButtonDialog:new{
+        title = T(N_("1 note on this PDF has not been sent to Overleaf. In the new version, its highlight may sit on the wrong text.", "%1 notes on this PDF have not been sent to Overleaf. In the new version, their highlights may sit on the wrong text.", pending), pending)
+            .. (about_plain and "\n\n" .. about_plain or ""),
+        buttons = buttons,
+    }
+    UIManager:show(dialog)
+    return true
+end
+
+--- Where to save a project's first PDF: never over another file, be it from
+-- a project with the same name or the user's own.
+function Overleaf:newFile(project_id, name)
+    local dir = self:downloadDir()
+    util.makePath(dir)
+    local base = dir .. "/" .. util.getSafeFilename(name)
+    local file = base .. ".pdf"
+    if lfs.attributes(file, "mode") or self:projectForFile(file) then
+        file = base .. " " .. project_id:sub(-6) .. ".pdf"
+    end
+    return file
+end
+
+--- Compiles a project on Overleaf, inside runOnline(), with a Stop button.
+-- @return what Session:compile() does, or nil when it failed or was stopped,
+--   which the user has been told
+function Overleaf:compile(session, key, project_id, name, main_file, retry, progress)
+    local stopped
+    local compiled = self:try(session, key, _("Could not get the PDF: %1"), function()
+        local result, err = self:runStoppable(session, T(_("Compiling \"%1\" on Overleaf…"), name),
+            function(own) return own:compile(project_id, main_file) end)
+        stopped = err == "cancelled"
+        return result, err
+    end, { retry = retry })
+    if stopped then
+        -- Otherwise Overleaf goes on, and refuses to start another compile.
+        progress(_("Stopping…"))
+        session:stopCompile(project_id)
+        Trapper:clear()
+    end
+    return compiled
+end
+
+--- Shows how much of a PDF has arrived: at most once a second, with a quick
+-- e-ink refresh, as refreshing takes time and the download waits for it.
+-- @return function(bytes so far) for Session:download()
+local function downloadProgress(size, progress)
+    local shown, last = 0, os.time()
+    return function(bytes)
+        local percent = size and size > 0 and math.floor(bytes * 100 / size) or 0
+        if percent > shown and percent < 100 and os.time() > last then
+            shown, last = percent, os.time()
+            progress(T(_("Downloading PDF… %1% of %2 MB"), percent, string.format("%.1f", size / 1e6)), true)
+        end
+    end
+end
+
+--- The project's open comments with their places in a new PDF.
+-- @return list, or nil when that failed or was stopped
+function Overleaf:commentsFor(session, project_id, file, compiled)
+    local comments = self:fetchComments(session, project_id)
+    local document = comments and require("document/documentregistry"):openDocument(file)
+    if not document then return nil end
+    local done = self:locateComments(session, project_id, comments, document, compiled)
+    document:close() -- also tells the registry
+    return done and comments or nil
+end
+
+--- Highlights belong to the old PDF. The new one starts without anything
+-- Overleaf already has, and without highlights that have no note.
+-- @param build the compile the old PDF is from, to remember for unsent notes
+-- @return true when something that is on Overleaf was removed
+function Overleaf:clearSentNotes(file, build)
+    if lfs.attributes(file, "mode") ~= "file" then return false end
+    local notes = self:notesOf(file)
+    local to_remove, removed = {}, false
+    for _i, item in ipairs(notes.annotations) do
+        -- A sent comment with an unsent edit stays until the edit is sent;
+        -- that needs only its thread, not its place.
+        if item.overleaf_sent and not Notes.isPending(item) then
+            table.insert(to_remove, item)
+            removed = true
+        elseif Notes.isPlainHighlight(item) then
+            table.insert(to_remove, item)
+        elseif not item.overleaf_build then
+            item.overleaf_build = build
+        end
+    end
+    for _i, item in ipairs(to_remove) do notes.remove(item) end
+    notes.save()
+    return removed
+end
+
+--- Downloads the latest PDF and opens it.
+-- @param opts optional { asked = true to skip askBeforeUpdate(); main_file =
+--   path of the .tex file to build from now on, or false for the project's own }
+function Overleaf:download(project_id, name, opts)
+    opts = opts or {}
+    local function again()
+        self:download(project_id, name, { asked = true, main_file = opts.main_file })
+    end
+    local record = (self:read("projects") or {})[project_id]
+    if not opts.asked and record and record.file and lfs.attributes(record.file, "mode") == "file"
+        and self:askBeforeUpdate(project_id, record.file, again) then
+        return
     end
 
     self:runOnline(function(progress)
         local projects = self:read("projects") or {}
         record = projects[project_id] or {}
         name = name or record.name or project_id
+        local main_file = record.main_file
+        if opts.main_file ~= nil then main_file = opts.main_file or nil end
 
-        local function retry() self:download(project_id, name, true) end
         progress(_("Connecting to Overleaf…"))
-        local session, key = self:projectSession(project_id, retry)
+        local session, key = self:projectSession(project_id, again)
         if not session then return end
-        local main_file = self:mainFile(project_id)
-        local stopped
-        local compiled = self:try(session, key, _("Could not get the PDF: %1"), function()
-            local result, err = self:runStoppable(session, T(_("Compiling \"%1\" on Overleaf…"), name),
-                function(own) return own:compile(project_id, main_file) end)
-            stopped = err == "cancelled"
-            return result, err
-        end, { retry = retry })
-        if stopped then
-            -- Otherwise Overleaf goes on, and refuses to start another compile.
-            progress(_("Stopping…"))
-            session:stopCompile(project_id)
-            Trapper:clear()
-        end
+        local compiled = self:compile(session, key, project_id, name, main_file, again, progress)
         if not compiled then return end
 
-        local file = record.file
-        if not file then
-            local dir = self:downloadDir()
-            util.makePath(dir)
-            file = dir .. "/" .. util.getSafeFilename(name) .. ".pdf"
-            -- Two projects can share a name; keep their files apart.
-            for other_id, other in pairs(projects) do
-                if other_id ~= project_id and other.file == file then
-                    file = dir .. "/" .. util.getSafeFilename(name) .. " " .. project_id:sub(-6) .. ".pdf"
-                end
-            end
-        end
-
         progress(_("Downloading PDF…"))
+        local file = record.file or self:newFile(project_id, name)
+        local replaces = lfs.attributes(file, "mode") == "file"
         local temp = file:gsub("%.pdf$", "") .. ".new.pdf" -- a name KOReader can open
-        local size, shown, last = compiled.size, 0, os.time()
-        local function received(bytes)
-            -- At most once a second, with a quick e-ink refresh: refreshing
-            -- takes time, and the download waits for it.
-            local percent = size and size > 0 and math.floor(bytes * 100 / size) or 0
-            if percent > shown and percent < 100 and os.time() > last then
-                shown, last = percent, os.time()
-                progress(T(_("Downloading PDF… %1% of %2 MB"), percent,
-                    string.format("%.1f", size / 1e6)), true)
-            end
-        end
-        local ok, err = session:download(compiled.pdf_url, temp, received)
+        local ok, err = session:download(compiled.pdf_url, temp, downloadProgress(compiled.size, progress))
         if not ok then
             Trapper:clear()
-            failed(T(_("Could not download the PDF: %1"), err), retry)
+            failed(T(_("Could not download the PDF: %1"), err), again)
             return
         end
 
-        local comments
         local wanted = self:read("auto_comments") == true
-        if wanted then
-            -- Cancelling skips the comments but keeps the new PDF.
-            comments = self:fetchComments(session, project_id)
-            local document = comments and require("document/documentregistry"):openDocument(temp)
-            if document then
-                if not self:locateComments(session, project_id, comments, document, compiled) then comments = nil end
-                document:close() -- also tells the registry
-            else
-                comments = nil
-            end
-        end
+        -- Stopping skips the comments but keeps the new PDF.
+        local comments = wanted and self:commentsFor(session, project_id, temp, compiled) or nil
+        local removed = self:clearSentNotes(file, record.build)
 
-        -- Highlights belong to the old PDF. The new one starts clean, without
-        -- anything Overleaf already has, or with the comments just fetched.
-        -- Remember which compile the unsent notes were made on.
-        local removed = false -- anything that is on Overleaf
-        if lfs.attributes(file, "mode") == "file" then
-            local notes = self:notesOf(file)
-            local to_remove = {}
-            for _i, item in ipairs(notes.annotations) do
-                -- A sent comment with an unsent edit stays until the edit is
-                -- sent; that needs only its thread, not its place.
-                if item.overleaf_sent and not Notes.isPending(item) then
-                    table.insert(to_remove, item)
-                    removed = true
-                elseif Notes.isPlainHighlight(item) then
-                    table.insert(to_remove, item)
-                elseif not item.overleaf_build then
-                    item.overleaf_build = record.build
-                end
-            end
-            for _i, item in ipairs(to_remove) do
-                notes.remove(item)
-            end
-            notes.save()
-        end
-
-        record.name = name
-        record.file = file
-        record.build = compiled.build
-        record.clsi_server = compiled.clsi_server
-        record.sync = nil -- see hintFinder()
-        record.downloaded = os.time()
         local first = true
         for id in pairs(projects) do
             if self:canComment(id) == self:canComment(project_id) then first = false end
         end
+        record.name = name
+        record.file = file
+        record.main_file = main_file
+        record.build = compiled.build
+        record.clsi_server = compiled.clsi_server
+        record.sync = nil -- see hintFinder()
+        record.downloaded = os.time()
         projects[project_id] = record
         self:save("projects", projects)
         Trapper:clear()
 
-        local function swap()
-            os.rename(temp, file)
-            if comments then self:placeComments(self:notesOf(file, true), comments) end
-        end
+        local by_contents = replaces and G_reader_settings:readSetting("document_metadata_folder") == "hash"
+        local function swap() self:replacePdf(temp, file, comments, by_contents) end
         if self.ui.document and self.ui.document.file == file then
             -- The file is open: swap it while the reader is closed.
             self.ui:reloadDocument(swap)
@@ -480,20 +503,50 @@ function Overleaf:download(project_id, name, skip_check)
             swap()
             self:openFile(file)
         end
-        if (removed or wanted) and not comments then
-            onceOpen(project_id, function(plugin)
-                if wanted then
-                    failed(_("The PDF is up to date, but the comments from Overleaf were not imported."),
-                        function() plugin:getComments(project_id) end)
-                elseif not plugin:read("update_explained") then
-                    plugin:save("update_explained", true)
-                    notify(_("Updated. Your sent notes are on Overleaf, not on this new PDF. To show all open comments here, including yours: Comments → Import Overleaf comments to PDF."))
-                end
-            end)
+        if by_contents then
+            onceOpen(project_id, function() UIManager:askForRestart(_("PDF updated. KOReader is set to keep notes by a file's contents, so it must restart before you add notes to the new PDF. Otherwise they are lost.")) end)
+        elseif (removed or wanted) and not comments then
+            onceOpen(project_id, function(plugin) plugin:explainMissing(project_id, wanted) end)
         elseif first then
             onceOpen(project_id, function(plugin) plugin:explainNotes(project_id) end)
         end
     end)
+end
+
+--- Puts a new PDF in the place of the old one, which is not open.
+-- @param comments optional, to show on it
+-- @param by_contents whether KOReader is set to find a file's notes by its
+--   contents. Until it restarts, it goes by what those were when it first saw
+--   a file name; so the notes are saved for the new contents too, which it
+--   sees under a name of their own.
+function Overleaf:replacePdf(temp, file, comments, by_contents)
+    local fresh, unseen
+    if by_contents then
+        unseen = file .. "." .. os.time() .. ".pdf"
+        os.rename(temp, unseen)
+        fresh = DocSettings:open(unseen)
+        fresh.hash_sidecar_dir = fresh:getSidecarDir(unseen, "hash")
+        temp = unseen
+    end
+    os.rename(temp, file)
+    if comments then self:placeComments(self:notesOf(file, true), comments) end
+    if fresh then
+        local data = util.tableDeepCopy(DocSettings:open(file).data)
+        data.doc_path = file
+        fresh:flush(data)
+    end
+end
+
+--- Why an updated PDF has no comments on it.
+-- @param wanted whether they should have been imported
+function Overleaf:explainMissing(project_id, wanted)
+    if wanted then
+        failed(_("The PDF is up to date, but the comments from Overleaf were not imported."),
+            function() self:getComments(project_id) end)
+    elseif not self:read("update_explained") then
+        self:save("update_explained", true)
+        notify(_("Updated. Your sent notes are on Overleaf, not on this new PDF. To show all open comments here, including yours: Comments → Import Overleaf comments to PDF."))
+    end
 end
 
 return Overleaf

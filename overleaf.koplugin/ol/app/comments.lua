@@ -134,7 +134,7 @@ function Overleaf:locateComments(session, project_id, list, document, compiled)
         words = function(page) return pageWords(document, page) end,
     }, compiled and function(comment)
         return session:sourceToPdf(project_id, comment.file, comment.line, comment.column, compiled)
-    end, function(_kind, step, total)
+    end, function(step, total)
         return show(T(_("Finding comment %1 of %2 in the PDF…"), step, total))
     end)
     close()
@@ -144,8 +144,10 @@ end
 --- Comments.load() with a Stop button.
 -- @return list, or nil + message ("cancelled" when stopped)
 function Overleaf:fetchComments(session, project_id)
-    return self:runStoppable(session, _("Getting comments…"), function(own)
-        return Comments.load(own, project_id)
+    return self:runStoppable(session, _("Getting comments…"), function(own, report)
+        return Comments.load(own, project_id, function(step, total)
+            report(T(_("Getting comments: file %1 of %2…"), step, total))
+        end)
     end)
 end
 

@@ -15,6 +15,8 @@ local util = require("ol/util")
 local Feedback = {}
 Feedback.__index = Feedback
 
+Feedback.NOT_FOUND = "could not find this passage in the LaTeX source"
+
 --- @param session a logged-in Session, or any session when `read_only`
 -- @param read_only only locate passages (see where()); works with sharing links
 function Feedback:open(session, project_id, read_only)
@@ -126,7 +128,7 @@ function Feedback:locate(selection, hint, context)
             return hinted, hinted_joined, match
         end
     end
-    return nil, "could not find this passage in the LaTeX source"
+    return nil, Feedback.NOT_FOUND
 end
 
 --- How well locate() placed a passage: "exact", "approximate" or "line".
@@ -149,7 +151,7 @@ function Feedback:source(selection, hint, context)
     local doc, joined, match = self:locate(selection, hint, context)
     if not doc then return nil, joined end
     if match.line_only then
-        return nil, "could not find this passage in the LaTeX source"
+        return nil, Feedback.NOT_FOUND
     end
     local first, last = Anchor.widen(joined.text, match.first, match.last)
     return { file = doc.path, line = Anchor.lineOf(joined.text, first), text = joined.text:sub(first, last) }

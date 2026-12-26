@@ -23,12 +23,10 @@ local function lineAndColumn(text, offset)
 end
 Comments._lineAndColumn = lineAndColumn
 
---- @param progress optional function(kind, step, total) called while
---   the files are read, with kind "file"; returning false cancels
+--- @param progress optional function(step, total) called while the files are read
 -- @return list of { thread_id, doc_id, file, line, quoted, thread, passage },
 --   sorted by position in the source, or nil + message
 function Comments.load(session, project_id, progress)
-    progress = progress or function() return true end
     local threads, err = session:threads(project_id)
     if not threads then return nil, err end
 
@@ -58,7 +56,7 @@ function Comments.load(session, project_id, progress)
     local ids = {}
     for i, doc in ipairs(docs) do ids[i] = doc.id end
     local texts
-    texts, err = channel:joinDocs(ids, function(count) return progress("file", count + 1, #docs) end)
+    texts, err = channel:joinDocs(ids, progress and function(count) progress(count + 1, #docs) end)
     channel:close()
     if not texts then return nil, err end
 
@@ -158,7 +156,7 @@ end
 -- @param pdf { pages = number of pages, words = function(page) }
 -- @param ask optional function(comment) returning what Session:sourceToPdf()
 --   does, for the comments that are not found
--- @param progress optional, as for load(), with kind "comment"
+-- @param progress optional function(step, total); returning false cancels
 -- @return true, or nil when cancelled
 function Comments.locate(list, pdf, ask, progress)
     local page_words, words = {}, {}
@@ -171,7 +169,7 @@ function Comments.locate(list, pdf, ask, progress)
         return words[page]
     end
     for index, comment in ipairs(list) do
-        if progress and not progress("comment", index, #list) then return nil end
+        if progress and not progress(index, #list) then return nil end
         local page, first, last
         if comment.passage and comment.quoted ~= "" then page, first, last = Anchor.findPassage(comment.passage, pdf.pages, wordsOn) end
         if page then

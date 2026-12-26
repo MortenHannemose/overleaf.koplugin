@@ -11,6 +11,7 @@ local LuaSettings = require("luasettings")
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local filemanagerutil = require("apps/filemanager/filemanagerutil")
+local lfs = require("libs/libkoreader-lfs")
 local ffiutil = require("ffi/util")
 local T = ffiutil.template
 local _ = require("gettext")
@@ -37,6 +38,7 @@ function Overleaf:init()
     math.randomseed(os.time())
     self.settings = LuaSettings:open(DataStorage:getSettingsDir() .. "/overleaf.lua")
     self:onDispatcherRegisterActions()
+    self:recognizeMovedFile()
     self.ui.menu:registerToMainMenu(self)
     if self.ui.highlight then
         self:addHighlightButton()
@@ -121,6 +123,9 @@ end
 -- check_updates: false to look for new versions only when asked
 -- download_dir: where new PDFs are saved, if not the default
 --
+-- In KOReader's settings for a PDF: overleaf_project, its project's id, see
+-- recognizeMovedFile().
+--
 -- On highlights, the plugin adds:
 --   overleaf_sent         time the note was sent
 --   overleaf_thread       its comment thread on Overleaf, if it became one
@@ -163,6 +168,25 @@ function Overleaf:currentProject()
     local file = self.ui.document and self.ui.document.file
     if not file then return nil end
     return self:projectForFile(file)
+end
+
+--- KOReader does not tell when a file is moved or renamed, but its settings
+-- for the file move along. So the project is noted there too.
+function Overleaf:recognizeMovedFile()
+    local doc_settings = self.ui.document and self.ui.doc_settings
+    if not doc_settings then return end
+    local project_id = self:currentProject()
+    if project_id then
+        doc_settings:saveSetting("overleaf_project", project_id)
+        return
+    end
+    local projects = self:read("projects") or {}
+    local record = projects[doc_settings:readSetting("overleaf_project")]
+    -- Not when this is a copy, and the original is still there.
+    if record and not (record.file and lfs.attributes(record.file, "mode")) then
+        record.file = self.ui.document.file
+        self:save("projects", projects)
+    end
 end
 
 function Overleaf:projectForFile(file)

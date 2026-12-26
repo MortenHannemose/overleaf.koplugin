@@ -160,7 +160,9 @@ end
 --- Returns function(item) giving the words around a highlight in the PDF (see
 -- Anchor.find()) or nil, and a function to call when done. Opens the PDF if
 -- it is not the open document.
-function Overleaf:contextFinder(file)
+-- @param build the compile the PDF is from: a note made on an older one has
+--   other words around its place now
+function Overleaf:contextFinder(file, build)
     local document = self.ui.document
     local opened = false
     local words = {}
@@ -171,6 +173,7 @@ function Overleaf:contextFinder(file)
     return function(item)
         local page = highlightPoint(item)
         if not document or not page then return nil end
+        if item.overleaf_build and item.overleaf_build ~= build then return nil end
         local ok, context = pcall(function()
             words[page] = words[page] or pageWords(document, page)
             return Anchor.context(words[page], item.pboxes)
@@ -276,7 +279,7 @@ function Overleaf:exportNotes(project_id)
         -- Where each note is in the source; false when that cannot be found.
         local located = {}
         local session, key, feedback
-        local reason = _("there is no Wi-Fi connection")
+        local reason = _("Wi-Fi is off")
         if online then
             session, key = self:readerSession(project_id)
             reason = key -- the message, when there is no session
@@ -288,7 +291,7 @@ function Overleaf:exportNotes(project_id)
         end
         if feedback then
             local hintFor = self:hintFinder(session, project_id, record)
-            local contextFor, closePdf = self:contextFinder(record.file)
+            local contextFor, closePdf = self:contextFinder(record.file, record.build)
             for index, item in ipairs(items) do
                 located[index] = feedback:where(item.text, hintFor(item), contextFor(item)) or false
             end
@@ -302,10 +305,13 @@ function Overleaf:exportNotes(project_id)
         local text = formatNotes(name, record.downloaded, items, located)
         local filename = util.getSafeFilename(name .. " - notes") .. ".txt"
         local path = record.file:match("^(.*)/") .. "/" .. filename
-        local f = assert(io.open(path, "w"))
-        f:write(text)
-        f:close()
-        local saved = T(_("Saved as %1"), filemanagerutil.abbreviate(path))
+        local f, open_err = io.open(path, "w")
+        if f then
+            f:write(text)
+            f:close()
+        end
+        local saved = f and T(_("Saved as %1"), filemanagerutil.abbreviate(path))
+            or T(_("Could not save them on this device: %1"), open_err)
         if reason then
             saved = saved .. "\n\n" .. T(_("Without the places in the LaTeX source: %1."), reason)
         end
@@ -538,6 +544,8 @@ function Overleaf:suggestEdit(highlight, selected)
                 self:hintFinder(session, project_id, record)(highlight.selected_text), contextFor(highlight.selected_text))
             closePdf()
             feedback:close()
+            reason = reason == Feedback.NOT_FOUND and _("this passage was not found there")
+                or reason and (Widgets.reason(reason))
         else
             reason = self:failureReason(session, "account", err)
         end
@@ -683,7 +691,7 @@ function Overleaf:sendNotes(project_id, on_done, background)
         if not ready then return end
 
         local hintFor = self:hintFinder(session, project_id, record)
-        local contextFor, closePdf = self:contextFinder(record.file)
+        local contextFor, closePdf = self:contextFinder(record.file, record.build)
         local total, sent, as_comment, rough, unsent = #pending, 0, {}, {}, {}
         for index, item in ipairs(pending) do
             progress(T(_("Sending note %1 of %2…"), index, #pending))
