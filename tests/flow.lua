@@ -383,6 +383,14 @@ check("word: older KOReader", press("lookup")=="menu")
 check("word: turned off", press("lookupDictWord",false)=="dictionary1")
 check("word: other documents", press("lookupDictWord",nil,"/x/book.pdf")=="dictionary1")
 check("word: scanned page", press("lookupDictWord",nil,nil,"")=="dictionary1")
+-- The dictionary window's own row of buttons
+q=fresh(); local specs={}; q.ui.dictionary={addToDictButtons=function(_,x) specs[#specs+1]=x end}; q:addDictionaryButtons()
+local hl2={selected_text={text="word"}}; local pop={highlight=hl2,save_highlight=true,onClose=function(x,keep) x.closed=keep end}; local noted
+q.addNote=function(_,h2,t) noted=h2==hl2 and t end
+check("dictionary: buttons", #specs==2 and specs[1].text_func()=="Add comment" and specs[2].text_func()=="Suggest edit" and specs[1].show_func(pop) and not specs[1].show_func({is_wiki=true,highlight=hl2}) and not specs[1].show_func({}))
+specs[1].callback(pop); check("dictionary: comments on the word", noted=="Add comment" and pop.closed==true and pop.save_highlight==false)
+q.ui.document.file="/x/book.pdf"; check("dictionary: other documents", not specs[1].show_func(pop))
+q.ui.dictionary={}; q:addDictionaryButtons(); check("dictionary: older KOReader", true)
 -- Updates
 local offered={version="9.0",tag="v9.0",notes="Faster."}
 local installed; local Up=require("ol/updater"); Up.latest=function() return offered end; Up.install=function(_,r) installed=r.tag; return installed~="v0" or nil,"broken" end

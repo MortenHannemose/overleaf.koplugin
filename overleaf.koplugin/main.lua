@@ -43,6 +43,7 @@ function Overleaf:init()
         self:adaptHighlightMenu()
         self:addThreadOnTap()
         self:addMenuOnWord()
+        self:addDictionaryButtons()
     end
     if self.ui.view and self.ui.paging then
         self.ui.view:registerViewModule("overleaf", {

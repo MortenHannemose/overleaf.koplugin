@@ -322,7 +322,9 @@ end
 
 
 function Overleaf:addHighlightButton()
-    self.ui.highlight:addToHighlightDialog("13_overleaf_suggest", function(this)
+    -- KOReader sorts the buttons by these names. This takes the place of
+    -- "02_highlight", which is hidden, so all others stay where they are.
+    self.ui.highlight:addToHighlightDialog("02_overleaf_suggest", function(this)
         return {
             text = _("Suggest edit"),
             show_in_highlight_dialog_func = function()
@@ -439,22 +441,37 @@ function Overleaf:addMenuOnWord()
     end
 end
 
---- With that turned off, a long-press on a single word shows the dictionary,
--- so offer suggesting an edit there too.
-function Overleaf:onDictButtonsReady(popup, buttons)
-    if popup.is_wiki or not popup.highlight or not self:currentProject() then return end
-    table.insert(buttons, 1, { {
-        id = "overleaf_suggest",
-        text = _("Suggest edit"),
-        callback = function()
-            local highlight = popup.highlight
-            local selected = highlight.selected_text and highlight.selected_text.text
-            popup:onClose(true) -- true: keep the word selected
-            if selected and selected ~= "" then
-                self:suggestEdit(highlight, util.cleanupSelectedText(selected))
-            end
-        end,
-    } })
+--- Offers the same in the dictionary window, which a long-press on a single
+-- word shows with that turned off. Older versions of KOReader have no
+-- addToDictButtons(); there the window has only its own buttons.
+function Overleaf:addDictionaryButtons()
+    local dictionary = self.ui.dictionary
+    if not dictionary or not dictionary.addToDictButtons then return end
+    local function add(id, text, action)
+        dictionary:addToDictButtons({
+            id = id,
+            text_func = text,
+            conditional = true, -- not in KOReader's settings for these buttons
+            row_group = "overleaf",
+            show_func = function(popup)
+                return not popup.is_wiki and popup.highlight ~= nil and popup.highlight.selected_text ~= nil
+                    and self:currentProject() ~= nil
+            end,
+            callback = function(popup)
+                local highlight = popup.highlight
+                popup.save_highlight = false -- the note makes its own
+                popup:onClose(true) -- true: keep the word selected
+                action(highlight)
+            end,
+        })
+    end
+    local function noteText()
+        return self:canComment(self:currentProject()) and _("Add comment") or _("Add note")
+    end
+    add("overleaf_1_note", noteText, function(highlight) self:addNote(highlight, noteText()) end)
+    add("overleaf_2_suggest", function() return _("Suggest edit") end, function(highlight)
+        self:suggestEdit(highlight, util.cleanupSelectedText(highlight.selected_text.text))
+    end)
 end
 
 --- Asks for the replacement of a highlighted passage. With Wi-Fi on, the
