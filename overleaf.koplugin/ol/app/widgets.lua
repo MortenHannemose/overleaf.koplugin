@@ -78,7 +78,11 @@ end
 
 --- Progress for Comments.load inside runOnline: the one step that can be
 -- stopped. Returns false when the user tapped the message and chose Stop.
+-- Shown at most once a second: drawing it takes longer than most steps.
+local last_progress
 function Widgets.commentProgress(kind, step, total)
+    if step > 1 and os.time() == last_progress then return true end
+    last_progress = os.time()
     local text = kind == "file"
         and T(_("Getting comments: reading file %1 of %2…"), step, total)
         or T(_("Getting comments: finding comment %1 of %2 in the PDF…"), step, total)

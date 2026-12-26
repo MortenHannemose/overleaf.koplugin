@@ -92,11 +92,16 @@ function Comments.load(session, project_id, progress)
     return list
 end
 
---- By position in the PDF as far as known, then in the source.
+--- Those not found in the PDF first, as they can only be seen in the list;
+-- then the others by position in the PDF, and last those whose text was
+-- deleted on Overleaf, which are often done. Otherwise by position in the source.
 function Comments.sort(list)
+    local function rank(comment)
+        return comment.page and 2 or comment.quoted == "" and 3 or 1
+    end
     table.sort(list, function(a, b)
+        if rank(a) ~= rank(b) then return rank(a) < rank(b) end
         if a.page and b.page and a.page ~= b.page then return a.page < b.page end
-        if (a.page == nil) ~= (b.page == nil) then return a.page ~= nil end
         if a.page and b.page and a.rects[1] and b.rects[1] and a.rects[1].y ~= b.rects[1].y then
             return a.rects[1].y < b.rects[1].y
         end
@@ -105,8 +110,49 @@ function Comments.sort(list)
     end)
 end
 
+--- A page's words without the line numbers that review copies have in the
+-- margin: at least 5 numbers counting up, right below each other.
+function Comments.withoutLineNumbers(page_words)
+    local by_number = {}
+    for _, w in ipairs(page_words) do
+        local number = w.word:match("^%d+$") and tonumber(w.word)
+        if number then
+            by_number[number] = by_number[number] or {}
+            table.insert(by_number[number], w)
+        end
+    end
+    local function below(w, number)
+        for _, other in ipairs(by_number[number + 1] or {}) do
+            if other.y0 > w.y0 and math.min(math.abs(other.x0 - w.x0), math.abs(other.x1 - w.x1)) < 2 then
+                return other
+            end
+        end
+    end
+    local is_line_number = {}
+    for number, list in pairs(by_number) do
+        for _, w in ipairs(list) do
+            local run, last, n = { w }, w, number
+            while #run < 5 and last do
+                last = below(last, n)
+                n = n + 1
+                run[#run + 1] = last
+            end
+            if #run >= 5 then
+                for _, member in ipairs(run) do is_line_number[member] = true end
+            end
+        end
+    end
+    if not next(is_line_number) then return page_words end
+    local kept = {}
+    for _, w in ipairs(page_words) do
+        if not is_line_number[w] then kept[#kept + 1] = w end
+    end
+    return kept
+end
+
 --- Finds each comment in a PDF: sets its page, rects and text, and
 -- `approximate` when only the place Overleaf gives for its line is known.
+-- A comment whose text was deleted on Overleaf (quoted is "") has no place.
 -- The PDF is searched first, which needs no network. Comparing with SyncTeX on
 -- real papers, that also finds more, and does not take one place for another.
 -- @param pdf { pages = number of pages, words = function(page) }
@@ -115,24 +161,28 @@ end
 -- @param progress optional, as for load(), with kind "comment"
 -- @return true, or nil when cancelled
 function Comments.locate(list, pdf, ask, progress)
-    local words = {}
+    local page_words, words = {}, {}
+    local function wordsAt(page)
+        page_words[page] = page_words[page] or Comments.withoutLineNumbers(pdf.words(page))
+        return page_words[page]
+    end
     local function wordsOn(page)
-        words[page] = words[page] or Anchor.wordsOf(pdf.words(page))
+        words[page] = words[page] or Anchor.wordsOf(wordsAt(page))
         return words[page]
     end
     for index, comment in ipairs(list) do
         if progress and not progress("comment", index, #list) then return nil end
         local page, first, last
-        if comment.passage then page, first, last = Anchor.findPassage(comment.passage, pdf.pages, wordsOn) end
+        if comment.passage and comment.quoted ~= "" then page, first, last = Anchor.findPassage(comment.passage, pdf.pages, wordsOn) end
         if page then
             comment.page = page
-            comment.rects, comment.text = Comments.wordRects(pdf.words(page), first, last)
+            comment.rects, comment.text = Comments.wordRects(wordsAt(page), first, last)
         elseif ask and comment.quoted ~= "" then
             local rects, code
             page, rects, code = ask(comment)
             if page and page <= pdf.pages then
                 comment.page = page
-                comment.rects, comment.text = Comments.findOnPage(comment.quoted, pdf.words(page), rects)
+                comment.rects, comment.text = Comments.findOnPage(comment.quoted, wordsAt(page), rects)
                 if not comment.rects then comment.rects, comment.approximate = rects, true end
             elseif code then
                 ask = nil -- Overleaf has discarded this PDF's compile

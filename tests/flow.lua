@@ -356,8 +356,8 @@ p.projectSession=function() return {state={}},"account" end; p.loadComments=func
 p:getComments("p"); check("nothing to import", last().text=="This project has no open comments.")
 local W=require("ol/app/widgets"); check("network error in words", W.reason("network error: timeout")=="Overleaf did not answer" and W.reason("HTTP 500")=="HTTP 500")
 p:reportFailure({state={},expired=false,whoAmI=function() end},"account","Could not send notes: %1","network error: timeout"); check("and what to do", last().text=="Could not send notes: Overleaf did not answer. Check the Wi-Fi and try again.")
-p.loadComments=function() return {{},{}} end; local place={2,0}; p.placeComments=function() return place[1],place[2] end; shown={}
-p:getComments("p"); check("imported: brief", #shown>=1 and last().kind=="brief" and last().text=="Imported 2 comments."); place={0,2}; p:getComments("p"); check("without a place: stays", last().kind~="brief" and last().text:find("^2 comments have no place"))
+p.loadComments=function() return {{},{}} end; local place={2,0}; p.placeComments=function() return place[1],place[2],place[3] or 0 end; shown={}
+p:getComments("p"); check("imported: brief", #shown>=1 and last().kind=="brief" and last().text=="Imported 2 comments."); place={0,2}; p:getComments("p"); check("without a place: stays", last().kind~="brief" and last().text:find("^2 comments are on text that was not found")); place={0,1,3}; p:getComments("p"); check("deleted text is said", last().text:find("^3 comments are on text that has been deleted on Overleaf.\n\n1 comment is") and last().text:find("read them"))
 -- Suggesting closes KOReader's menu first; removing one asks
 local menu_={}; p.editSuggestion=function() end; local h3={highlight_dialog=menu_}; p.accountSession=function() end; p:suggestEdit(h3,"x"); check("highlight menu closed", h3.highlight_dialog==nil and menu_.is_closed)
 p=fresh(); local removed_; p.notesOf=function() return {remove=function(i) removed_=i end} end; local sug={text="a",note="n",overleaf_replacement="b"}

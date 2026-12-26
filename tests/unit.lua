@@ -260,6 +260,24 @@ eq("on page count", found and #found, 4); eq("on page near synctex", found and f
 found = Comments.findOnPage("od is simple", page, { { x = 0, y = 295, w = 300, h = 12 } })
 eq("partial first word", found and #found, 3); eq("partial first word start", found and found[1].x, 12)
 eq("on page missing", Comments.findOnPage("nothing like it", page, {}), nil)
+do -- order of the list
+    local list = { { id = "deleted", quoted = "", offset = 1, doc_index = 1 }, { id = "p2", quoted = "a", page = 2, rects = {}, offset = 2, doc_index = 1 },
+        { id = "missing", quoted = "b", offset = 9, doc_index = 1 }, { id = "p1", quoted = "c", page = 1, rects = {}, offset = 5, doc_index = 1 } }
+    Comments.sort(list)
+    eq("list order", list[1].id .. " " .. list[2].id .. " " .. list[3].id .. " " .. list[4].id, "missing p1 p2 deleted")
+end
+do -- line numbers in the margin of review copies
+    local lines, table_ = {}, {}
+    for i = 1, 6 do
+        lines[#lines + 1] = { word = "word", x0 = 50, x1 = 80, y0 = i * 10, y1 = i * 10 + 8 }
+        lines[#lines + 1] = { word = tostring(97 + i), x0 = i < 3 and 305 or 300, x1 = 315, y0 = i * 10, y1 = i * 10 + 8 }
+        table_[#table_ + 1] = { word = tostring(i < 5 and i or 9), x0 = 50, x1 = 55, y0 = i * 10, y1 = i * 10 + 8 }
+    end
+    lines[#lines + 1] = { word = "100", x0 = 60, x1 = 70, y0 = 30, y1 = 38 }
+    local kept = Comments.withoutLineNumbers(lines)
+    eq("line numbers left out", #kept, 7); eq("other numbers stay", kept[7].word, "100")
+    eq("short columns stay", #Comments.withoutLineNumbers(table_), 6)
+end
 found = Comments.findOnPage("method", page, { { x = 0, y = 295, w = 300, h = 12 } })
 eq("single word", found and #found, 1); eq("single word near synctex", found and found[1].y, 300)
 

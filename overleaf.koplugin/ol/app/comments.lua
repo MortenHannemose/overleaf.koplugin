@@ -62,7 +62,8 @@ end
 -- user's own comments come back as their own notes, which they can edit.
 -- Comments without a place in this PDF are left out.
 -- @param list what loadComments() returned for this PDF
--- @return number of comments shown, number left out
+-- @return number of comments shown, number not found, number whose text was
+--   deleted on Overleaf
 function Overleaf:placeComments(notes, list)
     local account = self:read("account")
     local open, own, old = {}, {}, {}
@@ -78,7 +79,7 @@ function Overleaf:placeComments(notes, list)
     end
     for _i, item in ipairs(old) do notes.remove(item) end
 
-    local added, shown, missed = {}, 0, 0
+    local added, shown, missed, deleted = {}, 0, 0, 0
     for _i, comment in ipairs(list) do
         local messages = comment.thread.messages
         if own[comment.thread_id] then
@@ -113,13 +114,15 @@ function Overleaf:placeComments(notes, list)
             notes.add(item)
             table.insert(added, item)
             shown = shown + 1
+        elseif comment.quoted == "" then
+            deleted = deleted + 1
         else
             missed = missed + 1
         end
     end
     added.nb_notes_added = #added -- removing them later counts them down
     notes.save(added)
-    return shown, missed
+    return shown, missed, deleted
 end
 
 --- Finds comments in a PDF, see Comments.locate().
@@ -127,13 +130,9 @@ end
 --   about comments that searching does not find
 -- @return true, or nil when the user stopped it
 function Overleaf:locateComments(session, project_id, list, document, compiled)
-    local words = {}
     return Comments.locate(list, {
         pages = document:getPageCount(),
-        words = function(page)
-            words[page] = words[page] or pageWords(document, page)
-            return words[page]
-        end,
+        words = function(page) return pageWords(document, page) end,
     }, compiled and function(comment)
         return session:sourceToPdf(project_id, comment.file, comment.line, comment.column, compiled)
     end, commentProgress)
@@ -174,7 +173,7 @@ function Overleaf:getComments(project_id)
             function() self:getComments(project_id) end)
         if not open then document:close() end -- also tells the registry
         if not list then return end
-        local shown, missed = self:placeComments(self:notesOf(record.file), list)
+        local shown, missed, deleted = self:placeComments(self:notesOf(record.file), list)
         if #list == 0 then
             notify(_("This project has no open comments."))
             return
@@ -183,9 +182,19 @@ function Overleaf:getComments(project_id)
         if shown > 0 then
             Notification:notify(T(N_("Imported 1 comment.", "Imported %1 comments.", shown), shown), Notification.SOURCE_ALWAYS_SHOW)
         end
+        local lines = {}
+        if deleted > 0 then
+            table.insert(lines, T(N_("1 comment is on text that has been deleted on Overleaf.",
+                "%1 comments are on text that has been deleted on Overleaf.", deleted), deleted))
+        end
         if missed > 0 then
-            notify(T(N_("1 comment has no place in this PDF, for example because its text was deleted or changed since. It is under Comments → List comments.",
-                "%1 comments have no place in this PDF, for example because their text was deleted or changed since. They are under Comments → List comments.", missed), missed))
+            table.insert(lines, T(N_("1 comment is on text that was not found in this PDF.",
+                "%1 comments are on text that was not found in this PDF.", missed), missed))
+        end
+        if #lines > 0 then
+            table.insert(lines, N_("You can read it under Comments → List comments.",
+                "You can read them under Comments → List comments.", deleted + missed))
+            notify(table.concat(lines, "\n\n"))
         end
     end)
 end
@@ -214,7 +223,7 @@ function Overleaf:showComments(project_id)
             if item then
                 comment.page, comment.rects, comment.approximate = item.page, item.pboxes or {}, item.overleaf_approximate
             end
-            comment.not_found = open and not comment.page
+            comment.not_found = open and not comment.page and comment.quoted ~= ""
         end
 
         local items = {}
@@ -255,6 +264,7 @@ function Overleaf:showComments(project_id)
                 comment = comment,
                 text = line(first),
                 mandatory = comment.page and T(_("p. %1"), comment.page)
+                    or comment.quoted == "" and _("text deleted on Overleaf")
                     or comment.not_found and _("not found in PDF") or nil,
                 callback = function()
                     self:showThread(project_id, comment, key == "account", menu, removeFromList)
@@ -483,7 +493,8 @@ end
 -- @param on_resolved optional function(comment)
 function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resolved)
     local thread = comment.thread
-    local lines = { "“" .. comment.quoted .. "”", "" }
+    local lines = { comment.quoted == "" and _("The text this comment is on has been deleted on Overleaf.")
+        or "“" .. comment.quoted .. "”", "" }
     for _i, message in ipairs(thread.messages) do
         table.insert(lines, self:authorName(message) .. " · " .. when((message.timestamp or 0) / 1000))
         table.insert(lines, message.content)

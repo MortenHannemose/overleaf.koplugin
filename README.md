@@ -174,7 +174,8 @@ your own sent comments and for those of others.
 
 - **Comments → List comments** shows all open comments as they are on Overleaf
   now, and can take you to their pages. Those whose words are not in your PDF are
-  marked "not found in PDF".
+  at the top, marked "not found in PDF". At the end are those on text that has
+  been deleted on Overleaf.
 - **Comments → Import Overleaf comments to PDF** puts them on the PDF as notes. In
   projects with many comments this can take a while; tap the message to stop.
 
