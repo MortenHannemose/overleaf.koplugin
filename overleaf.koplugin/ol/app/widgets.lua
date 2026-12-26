@@ -35,6 +35,9 @@ end
 -- @return message, whether it was a network error
 function Widgets.reason(err)
     err = tostring(err)
+    if err:find("^network error.*certificate") then
+        return _("the connection is not secure. Check this device's date and time, or use another Wi-Fi network"), false
+    end
     if err:find("^network error") then return _("Overleaf did not answer"), true end
     return err, false
 end

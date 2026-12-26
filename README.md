@@ -107,8 +107,8 @@ The cookie gives full access to your Overleaf account.
   reader unencrypted.
 - It is stored in plain text on the reader, in `koreader/settings/overleaf.lua`.
   If you lose the reader, log out of Overleaf in the browser it came from.
-- KOReader up to version 2026.07.1 does not check that it is really talking to
-  Overleaf, so avoid using the plugin on networks you do not trust.
+- The plugin checks that it is really talking to Overleaf before it sends the
+  cookie. This needs the right date and time on the reader.
 - The page's address has a random code in it, and the page closes after 5 wrong
   attempts.
 
@@ -211,8 +211,7 @@ The PDF and the LaTeX source read differently, so for each note:
    formulas and your own macros may stand for any words. The words around the
    highlight tell repeated passages apart.
 3. If the words are not found, the comment is attached to the nearest text or the
-   whole line, and says which words it is about. The report after sending and the
-   comment's thread tell you so.
+   whole line, and says which words it is about. The comment's thread tells you so.
 
 The search uses the source as it is now, so notes also land correctly when others
 have changed the file since your PDF was made.
@@ -249,6 +248,7 @@ KOReader's directory:
 ```sh
 ./luajit /path/to/repo/tests/unit.lua /path/to/repo
 ./luajit /path/to/repo/tests/flow.lua /path/to/repo
+./luajit /path/to/repo/tests/send.lua /path/to/repo
 ./luajit /path/to/repo/tests/live_read.lua /path/to/repo cookie.txt <project-id>
 # Writes to the project. Use a throwaway project:
 ./luajit /path/to/repo/tests/live_write.lua /path/to/repo cookie.txt <project-id>

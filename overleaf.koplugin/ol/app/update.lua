@@ -48,7 +48,7 @@ function Overleaf:checkForUpdate()
         local release, err = Updater.latest(Session:new{})
         Trapper:clear()
         if not release then
-            failed(T(_("Could not check for updates: %1"), err), function() self:checkForUpdate() end)
+            failed(T(_("Could not check for updates: %1"), (Widgets.reason(err))), function() self:checkForUpdate() end)
             return
         end
         self:save("update", { checked = os.time(), version = release.version })
@@ -74,7 +74,7 @@ function Overleaf:installUpdate(release)
             function(step, total) progress(T(_("Downloading file %1 of %2…"), step, total), step > 1) end)
         Trapper:clear()
         if not ok then
-            failed(T(_("Could not update; you still have version %1.\n\n%2"), VERSION, err),
+            failed(T(_("Could not update; you still have version %1.\n\n%2"), VERSION, (Widgets.reason(err))),
                 function() self:installUpdate(release) end)
             return
         end

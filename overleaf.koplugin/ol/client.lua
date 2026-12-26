@@ -21,8 +21,44 @@ local USER_AGENT = "KOReader-Overleaf-Plugin/0.1"
 -- code runs from the command line.
 local has_socketutil, socketutil = pcall(require, "socketutil")
 
+-- KOReader comes with the list of certificate authorities, but does not use it
+-- by itself. Without the list, connections are not checked.
+local CA_FILE = "data/ca-bundle.crt"
+local ca_list = io.open(CA_FILE)
+if ca_list then ca_list:close() end
+
+--- Whether a certificate is for this host, by the names in it.
+local function isFor(certificate, host)
+    for _, extension in pairs(certificate and certificate:extensions() or {}) do
+        for _, name in ipairs(type(extension) == "table" and extension.dNSName or {}) do
+            name = name:lower()
+            if name == host or name:sub(1, 2) == "*." and name:sub(2) == host:match("^[^.]+(%..+)$") then return true end
+        end
+    end
+    return false
+end
+
+--- A connection for socket.http that makes sure who answers. LuaSec checks
+-- the certificate, but not whether it is for this host.
+local function newConnection()
+    local conn = https.tcp(ca_list and { verify = "peer", cafile = CA_FILE } or nil)()
+    local connect = conn.connect
+    if ca_list then
+        function conn:connect(host, port)
+            local ok, err = connect(self, host, port)
+            if ok and not isFor(self.sock:getpeercertificate(), host:lower()) then
+                self.sock:close()
+                return nil, "certificate is for another site"
+            end
+            return ok, err
+        end
+    end
+    return conn
+end
+
 local Session = {}
 Session.__index = Session
+Session._isFor = isFor
 
 --- @param state table persisted between runs: { cookie = "<value>", gclb = "<value>",
 --   csrf = the token that writes need, valid as long as the cookie is }
@@ -76,7 +112,7 @@ function Session:keptConnection()
         if conn then
             self.reused = true
         else
-            conn = https.tcp()()
+            conn = newConnection()
             self.connection = conn
             self.reused = false
         end
@@ -143,6 +179,7 @@ local function sendRequest(session, request, body)
         return http.request(request)
     end
     if not session:isOwnSite(request.url) then
+        if request.url:find("^https:") then request.create = newConnection end
         return send()
     end
     request.create = session:keptConnection()

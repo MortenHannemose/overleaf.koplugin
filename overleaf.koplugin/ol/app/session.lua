@@ -493,7 +493,9 @@ function Overleaf:addCredential(text)
         local me, err = session:whoAmI()
         if not me then
             logger.info("Overleaf: could not log in:", err)
-            if err and err:find("^network error") then
+            if err and err:find("certificate") then
+                return false, T(_("The cookie was not checked: %1."), (reason(err)))
+            elseif err and err:find("^network error") then
                 return false, _("Could not reach Overleaf from this device, so the cookie was not checked. Check its Wi-Fi and try again.")
             end
             return false, _("Overleaf did not accept this cookie. It may have expired; log in again and copy a fresh one.")
