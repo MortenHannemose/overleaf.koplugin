@@ -2,7 +2,6 @@
 Part of the plugin (see main.lua): notes on a PDF, and sending or exporting them.
 ]]
 
-local TextViewer = require("ui/widget/textviewer")
 local logger = require("logger")
 local Blitbuffer = require("ffi/blitbuffer")
 local ConfirmBox = require("ui/widget/confirmbox")
@@ -609,11 +608,8 @@ function Overleaf:showSentSuggestion(item)
     local viewer
     local lines = { "“" .. item.text .. "”", "", item.note or suggestionNote(item.overleaf_replacement), "",
         T(_("Sent %1. You can change or withdraw it on Overleaf."), when(item.overleaf_sent)) }
-    viewer = TextViewer:new{
-        title = _("Suggested edit"),
-        text = table.concat(lines, "\n"),
-        buttons_table = { { { text = _("Close"), callback = function() UIManager:close(viewer) end } } },
-    }
+    viewer = Widgets.textWindow(_("Suggested edit"), table.concat(lines, "\n"),
+        { { { text = _("Close"), callback = function() UIManager:close(viewer) end } } })
     UIManager:show(viewer)
 end
 

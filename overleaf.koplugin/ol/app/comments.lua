@@ -7,7 +7,6 @@ local ConfirmBox = require("ui/widget/confirmbox")
 local Event = require("ui/event")
 local InputDialog = require("ui/widget/inputdialog")
 local Notification = require("ui/widget/notification")
-local TextViewer = require("ui/widget/textviewer")
 local Trapper = require("ui/trapper")
 local UIManager = require("ui/uimanager")
 local lfs = require("libs/libkoreader-lfs")
@@ -604,11 +603,8 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
     end
     table.insert(row, { text = _("Close"), callback = function() UIManager:close(viewer) end })
 
-    viewer = TextViewer:new{
-        title = comment.page and T(_("Comment · p. %1"), comment.page) or _("Comment"),
-        text = table.concat(lines, "\n"),
-        buttons_table = { row },
-    }
+    viewer = Widgets.textWindow(comment.page and T(_("Comment · p. %1"), comment.page) or _("Comment"),
+        table.concat(lines, "\n"), { row })
     comment.viewer = viewer
     local on_close_widget = viewer.onCloseWidget
     viewer.onCloseWidget = function(...)

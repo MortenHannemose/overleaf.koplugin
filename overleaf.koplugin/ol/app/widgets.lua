@@ -5,6 +5,7 @@ Small UI helpers for the plugin.
 local ConfirmBox = require("ui/widget/confirmbox")
 local InfoMessage = require("ui/widget/infomessage")
 local Menu = require("ui/widget/menu")
+local TextViewer = require("ui/widget/textviewer")
 local Trapper = require("ui/trapper")
 local UIManager = require("ui/uimanager")
 local Screen = require("device").screen
@@ -87,6 +88,23 @@ function Widgets.commentProgress(kind, step, total)
         and T(_("Getting comments: reading file %1 of %2…"), step, total)
         or T(_("Getting comments: finding comment %1 of %2 in the PDF…"), step, total)
     return Trapper:info(text .. "\n\n" .. _("Tap to stop."), step > 1)
+end
+
+--- A window with a text, as high as the text needs. KOReader's own fills the
+-- screen unless it is given a height, so this one is made twice.
+-- @param buttons list of rows
+-- @return the window, not shown yet
+function Widgets.textWindow(title, text, buttons)
+    local function make(height)
+        return TextViewer:new{ title = title, text = text, buttons_table = buttons, height = height }
+    end
+    local window = make()
+    local box = window.box_widget
+    local spare = box and box:getVisLineCount() - box:getAllLineCount() or 0
+    if spare <= 0 then return window end
+    local height = window.height - spare * box:getLineHeight()
+    window:free()
+    return make(height)
 end
 
 --- Shows a full-screen list.
