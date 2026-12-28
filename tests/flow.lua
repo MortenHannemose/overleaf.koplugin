@@ -46,6 +46,7 @@ local mods = {
    template=function(s,...) local a={...}; return (s:gsub("%%(%d)",function(i) return tostring(a[tonumber(i)]) end)) end },
  ["ui/widget/menu"]={ new=function(_,o) o.kind="menu"; o.text=o.title
    o.switchItemTable=function(m,title,items) m.text=title; m.item_table=items end; return o end },
+ ["ui/elements/reader_menu_order"]={tools={"other"}}, ["ui/elements/filemanager_menu_order"]={tools={"other"}},
  ["ui/widget/textviewer"]=widget("viewer"),
  ["ui/widget/notification"]={ notify=function(_,text) shown[#shown+1]={kind="brief",text=text} end },
  ["document/documentregistry"]={ openDocument=function() return new_pdf end },

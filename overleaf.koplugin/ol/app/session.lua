@@ -499,6 +499,10 @@ function Overleaf:addCredential(text)
             elseif err and err:find("^network error") then
                 return false, _("Could not reach Overleaf from this device, so the cookie was not checked. Check its Wi-Fi and try again.")
             end
+            -- s: and 32 characters, a dot and 43 more, where %3A is one.
+            if #credential.value:gsub("%%%x%x", " ") < 78 then
+                return false, _("Overleaf did not accept this cookie, as a part of it is missing. Copy all of it.")
+            end
             return false, _("Overleaf did not accept this cookie. It may have expired; log in again and copy a fresh one.")
         end
         state.email = me.email

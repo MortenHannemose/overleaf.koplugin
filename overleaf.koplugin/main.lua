@@ -34,6 +34,18 @@ for _i, part in ipairs({ "session", "projects", "notes", "comments", "update" })
     end
 end
 
+-- First in the Tools menu, unless the user has put it somewhere; plugins are
+-- last otherwise, on its second page. (As KOReader's ui/plugin/insert_menu does
+-- for "More tools"; this file is loaded once.)
+for _i, menu in ipairs({ "reader", "filemanager" }) do
+    local order = require("ui/elements/" .. menu .. "_menu_order")
+    local arranged = io.open(DataStorage:getSettingsDir() .. "/" .. menu .. "_menu_order.lua")
+    if order.tools and not (arranged and arranged:read("*a"):find("overleaf", 1, true)) then
+        table.insert(order.tools, 1, "overleaf")
+    end
+    if arranged then arranged:close() end
+end
+
 function Overleaf:init()
     math.randomseed(os.time())
     self.settings = LuaSettings:open(DataStorage:getSettingsDir() .. "/overleaf.lua")
