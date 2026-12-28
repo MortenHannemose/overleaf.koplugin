@@ -89,7 +89,7 @@ browsers cannot show cookies, so this needs a computer.
 overleaf.com under *Share*, by turning on link sharing and copying the view link.
 
 You can also type either one on the reader. Once something is connected, all this
-is under **Overleaf → Settings → Account**.
+is under **Overleaf → Settings → Account and sharing links**.
 
 ### Staying connected
 
@@ -158,8 +158,10 @@ Send notes** decides when notes are sent:
 The question on closing only comes right after closing, not another day, and you
 are never asked while another book is open.
 
-**After sending:** tap your comment and choose **Edit** to change it on Overleaf
-too, or **Resolve** when it is no longer needed. A suggested edit can be changed
+**After sending:** tap your comment to open its thread. Tap anything you wrote
+there to change it on Overleaf too, or choose **Resolve** when the comment is no
+longer needed. In a thread with several pages, tap the line with your name, as a
+tap on the text turns the page. A suggested edit can be changed
 until it is sent.
 
 Suggested edits become tracked changes when the project has track changes (a paid

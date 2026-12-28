@@ -9,7 +9,8 @@ local Menu = require("ui/widget/menu")
 local TextViewer = require("ui/widget/textviewer")
 local UIManager = require("ui/uimanager")
 local Size = require("ui/size")
-local Screen = require("device").screen
+local Device = require("device")
+local Screen = Device.screen
 local util = require("util")
 local T = require("ffi/util").template
 local _ = require("gettext")
@@ -99,32 +100,97 @@ end
 
 --- A part of a window's HTML, with a line above it.
 -- @param heading HTML, or nil
-function Widgets.section(heading, body)
+-- @param link optional name for textWindow()'s on_tap
+function Widgets.section(heading, body, link)
+    local function linked(html, part)
+        return link and "<a href='" .. link .. part .. "' style='color: black; text-decoration: none'>" .. html .. "</a>" or html
+    end
     return "<div style='border-top: 1px solid #888; padding: 0.4em 0; margin: 0'>"
-        .. (heading and "<div style='font-style: italic; font-size: 0.85em'>" .. heading .. "</div>" or "")
-        .. "<div>" .. body .. "</div></div>"
+        .. (heading and "<div style='font-style: italic; font-size: 0.85em'>" .. linked(heading, "") .. "</div>" or "")
+        .. "<div>" .. linked(body, "#body") .. "</div></div>"
+end
+
+--- A remark at the end of a window, in gray.
+function Widgets.remark(text)
+    return Widgets.section("<span style='color: #555'>" .. Widgets.html(text) .. "</span>", "")
+end
+
+--- Calls on_tap(link) for a tap beside or on a section with a link. When there
+-- are several pages, only its heading counts, as KOReader turns the page for a
+-- tap on the text, and a section can fill the whole window. Not with
+-- KOReader's own callback for links, which needs a tap on the very words, and
+-- does nothing when following links by tapping is turned off for books.
+local function onTapSection(box, on_tap)
+    box.onTapText = function(_box, _arg, ges)
+        local pos = box:getPosFromAbsPos(ges.pos)
+        if not pos then return end
+        local page = box.document:openPage(box.page_number)
+        local links = page:getPageLinks()
+        page:close()
+        local paged = box.page_count > 1
+        local top, bottom = {}, {}
+        for _i, link in ipairs(links) do
+            local name, part = (link.uri or ""):match("^([^#]+)(.*)$")
+            if name and not (paged and part ~= "") then
+                -- A single line is hard to hit, so there a bit around it counts too.
+                local around = paged and (link.y1 - link.y0) / 2 or 0
+                top[name] = math.min(top[name] or math.huge, link.y0 - around)
+                bottom[name] = math.max(bottom[name] or 0, link.y1 + around)
+            end
+        end
+        for name in pairs(top) do
+            if pos.y >= top[name] and pos.y < bottom[name] then
+                on_tap(name)
+                return true
+            end
+        end
+    end
 end
 
 --- A window with formatted text, as high as that needs. KOReader's own fills
--- the screen unless it is given a height, so this one is made twice.
+-- the screen unless it is given a height, so this one is made twice. So is one
+-- with several pages: a table row is what MuPDF keeps on one page, and without
+-- that a name can end up on the page before its message. Not for a long section,
+-- which could be higher than a page and would leave an empty one before it.
 -- @param html list of sections; the first gets no line, it is under the title
 -- @param buttons list of rows
+-- @param on_tap optional function(link of the section)
 -- @return the window, not shown yet
-function Widgets.textWindow(title, html, buttons)
-    local text = table.concat(html):gsub("border%-top: 1px solid #888; ", "", 1)
-    local function make(height)
-        return TextViewer:new{ title = title, title_multilines = true, show_menu = false,
-            text = text, text_format = "html", buttons_table = buttons, height = height }
+function Widgets.textWindow(title, html, buttons, on_tap)
+    local function make(height, in_rows)
+        local parts = {}
+        for i, part in ipairs(html) do
+            if i == 1 then
+                part = part:gsub("border%-top: 1px solid #888; padding: 0.4em 0;", "padding: 0 0 0.4em;", 1)
+            elseif in_rows and #part < 1000 then
+                part = "<table style='width: 100%; margin: 0'><tr><td>" .. part .. "</td></tr></table>"
+            end
+            parts[i] = part
+        end
+        local window = TextViewer:new{ title = title, title_multilines = true,
+            show_menu = not Device:isTouchDevice(), -- KOReader 2026.07 needs it to choose buttons with keys
+            -- KOReader's margin only beside the text: above and below, it would add
+            -- to the space that each section has.
+            text = "<div style='padding: 0 0.4em'>" .. table.concat(parts) .. "</div>", text_padding = Size.padding.small,
+            text_format = "html", buttons_table = buttons, height = height }
+        local content = window.scroll_widget
+        if on_tap and content then onTapSection(content.htmlbox_widget, on_tap) end
+        return window, content
     end
-    local window = make()
-    local content = window.scroll_widget
+    local window, content = make()
     local needed = content and content:getSinglePageHeight() -- nil when it has to scroll
-    if not needed then return window end
+    if not needed then
+        if #html > 1 then
+            window:free()
+            window = make(nil, true)
+        end
+        return window
+    end
     -- A little more than needed, or the last line goes to a second page.
     local height = window.height - content.height + needed + Size.padding.large
     if height >= window.height then return window end
     window:free()
-    return make(height)
+    return (make(height))
 end
 
 --- Shows a full-screen list.

@@ -463,9 +463,34 @@ function Overleaf:askForNote(title, text, on_done, on_delete, is_comment)
     dialog:onShowKeyboard()
 end
 
+local function notInSource()
+    notify(_("This text was not found in the project's LaTeX files, so it cannot be edited or commented on. LaTeX makes some text by itself, such as the reference list and the table of contents."))
+end
+
 function Overleaf:addNote(highlight, title)
     closeHighlightMenu(highlight)
+    local writing = true
+    local project_id = self:currentProject()
+    local place = highlight.selected_text
+    if place and self:canComment(project_id) and self:canSend(project_id) and NetworkMgr:isOnline() then
+        -- Says so while the user writes, instead of after it. Overleaf knows
+        -- which file a place comes from: output.bbl and the like are LaTeX's.
+        -- A title in the table of contents is in the source all the same.
+        self:inSubprocess(function(session)
+            local record = (self:read("projects") or {})[project_id] or {}
+            local hint = self:hintFinder(session, project_id, record)(place)
+            if not hint or not (hint.file or ""):match("^output%.%a+$") then return {} end
+            local feedback, err = Feedback:open(session, project_id, true)
+            if not feedback then return nil, err end
+            local _source, why = feedback:source(util.cleanupSelectedText(place.text or ""), hint)
+            feedback:close()
+            return { missing = why == Feedback.NOT_FOUND }
+        end, function(answer)
+            if writing and answer and answer.missing then notInSource() end
+        end)
+    end
     self:askForNote(title, nil, function(note)
+        writing = false
         if note then
             self:saveNote(highlight, note)
         else
@@ -597,7 +622,7 @@ end
 function Overleaf:cannotSuggest(highlight, reason)
     if reason == Feedback.NOT_FOUND then
         highlight:onClose()
-        notify(_("This text is not in the project's LaTeX files, so it cannot be edited or commented on. LaTeX makes some text by itself, such as the reference list and the table of contents."))
+        notInSource()
         return
     end
     UIManager:show(ConfirmBox:new{
@@ -670,6 +695,7 @@ function Overleaf:editSuggestion(highlight, selected, source, reason, item)
         input = item and item.overleaf_replacement or original,
         input_hint = _("Save it empty to suggest deleting the text."),
         allow_newline = source ~= nil,
+        text_height = Widgets.commentHeight(original),
         buttons = buttons,
     }
     UIManager:show(dialog)
@@ -687,11 +713,11 @@ function Overleaf:showSentSuggestion(item)
     local before = html(old:sub(1, offset))
         .. (removed ~= "" and "<span style='text-decoration: line-through'>" .. html(removed) .. "</span>" or "")
         .. html(old:sub(offset + #removed + 1))
-    local parts = { Widgets.section(html(_("Original")), before) }
-    if new ~= "" then table.insert(parts, Widgets.section(html(_("Suggested")), html(new))) end
+    local parts = { Widgets.section(nil, before), Widgets.section(html(T(_("Suggested %1"), when(item.overleaf_sent))),
+        new ~= "" and html(new) or "<i>" .. html(_("Delete this text")) .. "</i>") }
     local own = ownNote(item)
     if own and own ~= "" then table.insert(parts, Widgets.section(nil, html(own))) end
-    table.insert(parts, Widgets.section(html(T(_("Sent %1. You can change or withdraw it on Overleaf."), when(item.overleaf_sent))), ""))
+    table.insert(parts, Widgets.remark(_("You can change or withdraw it on Overleaf.")))
     viewer = Widgets.textWindow(_("Suggested edit"), parts,
         { { { text = _("Close"), callback = function() UIManager:close(viewer) end } } })
     UIManager:show(viewer)
@@ -1035,7 +1061,7 @@ function Overleaf:explainLine(item)
     self:save("line_explained", true)
     local sending = self:sending()
     if sending == "auto" and not NetworkMgr:isConnected() then
-        notify(_("Wi-Fi is off, so this note is not on Overleaf yet. That is what the line under the highlight means.\n\nThe note is sent by itself once Wi-Fi is on, and the line goes away."))
+        notify(_("Wi-Fi is off, so this note is not on Overleaf yet. That is what the line under the highlight means.\n\nThe note is sent by itself once Wi-Fi is on while this PDF is open, and the line goes away."))
         return
     end
     local text = _("The line under this highlight means that its note is not on Overleaf yet. It goes away once the note is sent.")

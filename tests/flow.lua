@@ -35,7 +35,7 @@ local mods = {
      if press_stop then dialog.dismiss_callback=function() end; dialog.buttons[1][1].callback(); return false end
      return true, task() end },
  ["ui/widget/container/widgetcontainer"]={ extend=function(_,o) o.__index=o; return o end },
- device={screen=any()}, ["ffi/util"]={
+ device={screen=any(),isTouchDevice=function() return true end}, ["ffi/util"]={
    runInSubProcess=function(f)
      if fork_fails then return false,"no fork" end
      f(1,1)
@@ -46,8 +46,11 @@ local mods = {
    template=function(s,...) local a={...}; return (s:gsub("%%(%d)",function(i) return tostring(a[tonumber(i)]) end)) end },
  ["ui/widget/menu"]={ new=function(_,o) o.kind="menu"; o.text=o.title
    o.switchItemTable=function(m,title,items) m.text=title; m.item_table=items end; return o end },
+ ["ui/size"]={padding={small=2,large=10}},
  ["ui/elements/reader_menu_order"]={tools={"other"}}, ["ui/elements/filemanager_menu_order"]={tools={"other"}},
- ["ui/widget/textviewer"]=widget("viewer"),
+ ["ui/widget/textviewer"]={ new=function(_,o) o.kind="viewer"; o.free=function() end; o.scroll_widget={getSinglePageHeight=function() end,scrollToRatio=function(_,r) o.position=r end}
+   o.scroll_widget.htmlbox_widget={page_number=1,page_count=1,getPosFromAbsPos=function(_,p) return p end,document={openPage=function() return {close=function() end,getPageLinks=function()
+     local l={} for uri in o.text:gmatch("<a href='([^']+)'") do l[#l+1]={uri=uri,x0=0,x1=5,y0=#l*10,y1=#l*10+9} end return l end} end}}; return o end },
  ["ui/widget/notification"]={ notify=function(_,text) shown[#shown+1]={kind="brief",text=text} end },
  ["document/documentregistry"]={ openDocument=function() return new_pdf end },
  ["ui/widget/inputdialog"]={ input_face={size=20}, new=function(_,o) o.kind="input"; o.onShowKeyboard=function() end; o.onCloseKeyboard=function() end; o.getInputText=function() return o.typed end; return o end }, datastorage={ getSettingsDir=function() return "." end },
@@ -262,6 +265,15 @@ p=fresh(); local made=0; local fake={ onClose=function() end, saveHighlight=func
 local function press(label,typed) p:addNote(fake,"Add comment"); local d=last(); d.typed=typed; for _,b in ipairs(d.buttons[1]) do if b.text==label then b.callback() end end end
 press("Save"," \n"); check("empty comment: no highlight", made==0); press("Cancel","x"); check("cancelled: no highlight", made==0)
 press("Save","hi"); check("comment saved", made==1 and p.ui.annotation.annotations[2].note=="hi")
+-- Text that LaTeX made is said to be so while the comment is being written
+p=fresh{reply="ok"}; fake.selected_text={page=1,pos0={x=1,y=1}}; local from="output.bbl"
+p.hintFinder=function() return function() return {file=from,line=3} end end
+local delayed; p.inSubprocess=function(_,action,done) delayed=function() done(action({})) end end
+local FB0,open0=mods["ol/feedback"],mods["ol/feedback"].open; FB0.NOT_FOUND="nf"; local why0="nf"; FB0.open=function() return {close=function() end,source=function() return nil,why0 end} end
+p:addNote(fake,"Add comment"); delayed(); check("reference list: said while writing", last().text:find("reference list",1,true) and not shown[#shown-1].is_closed)
+from="main.tex"; p:addNote(fake,"Add comment"); delayed(); check("own text: nothing said", last().kind=="input")
+from="output.bbl"; p:addNote(fake,"Add comment"); for _,b in ipairs(last().buttons[1]) do if b.text=="Cancel" then b.callback() end end; local before=#shown; delayed(); check("cancelled: nothing said", #shown==before)
+why0=nil; p:addNote(fake,"Add comment"); delayed(); check("a title in the contents: nothing said", last().kind=="input"); FB0.open=open0; FB0.NOT_FOUND=nil
 -- KOReader after 2026.07 has to be told the index to remove
 p=fresh(); local asked; p.ui.bookmark={removeItem=function(_,_item,index) asked=index end}; p.ui.annotation.annotations={plain(),plain()}
 p:notesOf("/x/a.pdf").remove(p.ui.annotation.annotations[2]); check("removes by index", asked==2)
@@ -274,6 +286,9 @@ os.rename=real_rename; reader.instance={overleaf={currentProject=function() retu
 -- The first menu
 p=fresh(); store.account=nil; p.ui.document=nil; check("connect menu, new user: "..names(p:connectMenuItems()), names(p:connectMenuItems())=="Connect from a computer or phone, Type a sharing link or login cookie, What are the two ways to connect?")
 -- Reply and resolve
+-- One's own messages are tapped to edit them.
+local function canEdit(w) return w.text:match("<a href='(edit:%d+)'") end
+local function tapEdit(w,n) local k=0; for uri in w.text:gmatch("<a href='([^']+)'") do k=k+1; if k==(n or 1)*2-1 then local box=w.scroll_widget.htmlbox_widget; return box:onTapText(nil,{pos={x=900,y=k*10+3}}) end end end
 local function button(w,text) for _,row in ipairs(w.buttons_table or w.buttons) do for _,b in ipairs(row) do if b.text==text then return b.callback end end end end
 local function thread()
   local q=fresh{reply="ok"}; local list=q.ui.annotation.annotations
@@ -312,9 +327,9 @@ local tap,normal; q,tap,normal=tapper(own); later={}; tap()
 check("own comment shown at once", #shown==1 and last().text:find("You.*my note"))
 runLater(); check("then with the reply", #shown==2 and shown[1].is_closed and last().text:find("Ann.*I agree") and own.note=="my note" and #q:pendingNotes()==0)
 tap(); check("nothing new: not shown again", #shown==3)
-button(last(),"Edit")(); check("own comment can be edited", normal()==0 and last().kind=="input" and last().input=="my note")
+tapEdit(last()); check("own comment can be edited", normal()==0 and last().kind=="input" and last().input=="my note")
 last().typed=""; button(last(),"Save")(); check("empty: unchanged", own.note=="my note")
-button(shown[#shown-1],"Edit")(); last().typed="better"; button(last(),"Save")(); check("changed", own.note=="better" and own.overleaf_thread=="T1"); own.note="my note"; own.overleaf_sent_note="my note"
+tapEdit(shown[#shown-1]); last().typed="better"; button(last(),"Save")(); check("changed", own.note=="better" and own.overleaf_thread=="T1"); own.note="my note"; own.overleaf_sent_note="my note"
 remote_threads.T1.messages[3]={content="more"}; later={}; tap(); button(last(),"Close")(); local count=#shown; runLater(); check("closed: stays closed", #shown==count and #own.overleaf_messages==3)
 remote_threads.T1.resolved=true; tap(); check("resolved is said", last().text:find("was resolved",1,true) and not button(last(),"Resolve") and own.overleaf_resolved)
 -- Deleting what is on Overleaf
@@ -342,8 +357,8 @@ q.ui.highlight:showHighlightNoteOrDialog(1); dialog=last(); check("tap reopens i
 dialog.typed="newer"; button(dialog,"Save")(); check("changed", notes[1].overleaf_replacement=="newer" and notes[1].note=="Suggested edit: newer")
 q:sendNotes("p"); check("suggestion sent", sent_edit[1]=="newer" and sent_edit[2]==nil and #q:pendingNotes()==0)
 notes[1]={drawer="x",text="old",page=1,overleaf_replacement="",note="Suggested edit: delete this",overleaf_sent=1}; q.ui.highlight:showHighlightNoteOrDialog(1); check("sent edit can be read", last().kind=="viewer" and last().text:find("line-through'>old<",1,true) and #last().buttons_table[1]==1)
-check("sent deletion: nothing suggested", not last().text:find("Suggested<",1,true))
-notes[1].overleaf_replacement="old <b>"; q:showSentSuggestion(notes[1]); check("sent edit: old and new apart", last().text:find("Original<.*>old<.*Suggested<.*>old &lt;b&gt;<") and not last().text:find("underline"))
+check("sent deletion", last().text:find("Delete this text",1,true))
+notes[1].overleaf_replacement="old <b>"; q:showSentSuggestion(notes[1]); check("sent edit: old and new apart", last().text:find(">old<.*Suggested .*>old &lt;b&gt;<") and not last().text:find("underline"))
 q:editSuggestion(hl,"old"); last().typed=""; button(last(),"Save")(); check("deletion", notes[1].overleaf_replacement=="" and notes[1].note=="Suggested edit: delete this")
 -- An unsent note: changed or deleted in the same dialog
 p=fresh(); local mine=p.ui.annotation.annotations[1]; p.ui.highlight={}; p:editNote(mine); last().typed="n2"; button(last(),"Save")(); check("unsent note changed", mine.note=="n2")
@@ -353,10 +368,37 @@ mine.overleaf_sent=1; p:editNote(mine); check("sent: no delete", not button(last
 -- From the list: own comments can be edited too, on the PDF or not
 p=fresh{reply="ok"}; store.account.email="me"; local written; local load0=mods["ol/comments"].load
 mods["ol/comments"].load=function() return {{thread_id="a",doc_id="d",quoted="q",thread={messages={{id="m1",content='[On: "q"]\nmine',user={email="me"}}}}},{thread_id="b",doc_id="d",quoted="q",thread={messages={{content="theirs",user={email="ann"}}}}}} end
-p.accountSession=function() return {state={},editMessage=function(_,_p,t,m,c) written=t..m..c return {} end} end
-p.projectSession=function() return p:accountSession(),"account" end; p:showComments("p"); local list_=last(); list_.item_table[2].callback(); check("list: not theirs", not button(last(),"Edit"))
-list_.item_table[1].callback(); button(last(),"Edit")(); check("list: own text", last().input=="mine"); last().typed="better"; button(last(),"Save")()
+local remote='[On: "q"]\nmine'
+p.accountSession=function() return {state={},whoAmI=function() end,threads=function() return {a={messages={{id="m1",content=remote}}}} end,editMessage=function(_,_p,t,m,c) written=t..m..c return {} end} end
+p.projectSession=function() return p:accountSession(),"account" end; p:showComments("p"); local list_=last(); list_.item_table[2].callback(); check("list: not theirs", not canEdit(last()))
+list_.item_table[1].callback(); tapEdit(last()); check("list: own text", last().input=="mine"); last().typed="better"; button(last(),"Save")()
 check("list: changed on Overleaf", written=='am1[On: "q"]\nbetter' and list_.item_table[1].text:find("better",1,true)); mods["ol/comments"].load=load0
+-- Changed on Overleaf too: asked first, and the text stays in its window
+remote="mine, longer"; written=nil; local said={thread_id="a",doc_id="d",quoted="q",thread={messages={{id="m1",content="mine",user={email="me"}}}}}
+p:showThread("p",said,true); tapEdit(last()); local box_=last(); box_.typed="my"; button(box_,"Save")()
+check("changed there too: not replaced", written==nil and not box_.is_closed and last().text:find("mine, longer",1,true))
+button(box_,"Save")(); check("replaced when saved again", written=="am1my" and box_.is_closed)
+remote=nil; written=nil; p:showThread("p",said,true); tapEdit(last()); box_=last(); box_.typed="x"; button(box_,"Save")(); check("deleted there: said, text kept", written==nil and not box_.is_closed and last().text:find("no longer on Overleaf",1,true))
+local online_=p.runOnline; p.runOnline=function() end; button(box_,"Save")(); check("Wi-Fi declined: text kept", not box_.is_closed); p.runOnline=online_
+-- A reply can be edited as well, and only one's own
+p=fresh{reply="ok"}; store.account.email="me"; local changes={}
+p.accountSession=function() return {state={},postMessage=function() return {} end,editMessage=function(_,_p,t,m,c) changes[#changes+1]=t..m..c return {} end,
+  threads=function() return {a={messages={{id="m1",content="hi",user={email="ann"}},{id="m2",content="yo",user={email="me"}}}}} end} end
+local talk={thread_id="a",doc_id="d",quoted="q",thread={messages={{id="m1",content="hi",user={email="ann"}}}}}
+p:showThread("p",talk,true); check("nothing of one's own to edit", not canEdit(last()))
+button(last(),"Reply")(); last().typed="yo"; button(last(),"Send")(); check("a new reply can be edited", canEdit(last())=="edit:2")
+local seen=last(); tapEdit(seen); check("asks for the new text", last().kind=="input" and last().input=="yo" and not seen.is_closed)
+last().typed="yes"; button(last(),"Save")(); check("reply changed", changes[1]=="am2yes" and seen.is_closed and last().text:find(">yes<",1,true))
+check("a changed reply: same page", last().position==0.5)
+-- Several pages: a tap on the text is for turning the page
+seen=last(); local box=seen.scroll_widget.htmlbox_widget; box.page_count=4; box.page_number=3; local before=#shown
+check("paged: text turns the page", not box:onTapText(nil,{pos={x=9,y=28}}) and #shown==before)
+tapEdit(seen); check("paged: the name line edits", last().kind=="input"); last().typed="yo"; button(last(),"Save")(); check("paged: same page", last().position==0.625)
+button(last(),"Reply")(); last().typed="yo"; button(last(),"Send")(); check("after a reply: last page", last().position==1)
+talk.resolved=true; p:showThread("p",talk,true); check("resolved: no editing", not canEdit(last())); talk.resolved=nil
+p:showThread("p",talk,false); check("read only: no editing", not canEdit(last()))
+talk.edit=false; talk.thread.messages[1].user={email="me"}; p:showThread("p",talk,true); check("a suggested edit is not edited as a comment", canEdit(last())=="edit:2")
+check("in the Tools menu once", table.concat(mods["ui/elements/reader_menu_order"].tools," ")=="overleaf other")
 -- Names, errors and empty lists
 p=fresh(); store.account.email="me"; local meUser={email="me",first_name="Morten",last_name="H"}; local ann={email="ann",first_name="Ann",last_name="B"}
 check("own name", p:authorName{user=meUser}=="You" and p:authorName{user=ann}=="Ann B" and p:authorName({user=ann},true)=="Ann")
@@ -396,8 +438,8 @@ q.ui.annotation.annotations=placed; check("nothing fetched is sent back", #q:pen
 placed[1].note="changed"; check("own fetched comment can be edited", #q:pendingNotes()==1)
 -- Tapping: own and fetched comments, on this PDF or from Overleaf, all open their thread
 local edits=0; q.ui.highlight={showHighlightNoteOrDialog=function() edits=edits+1 end}; q:addThreadOnTap(); reply="offline"
-placed[1].note="mine"; q.ui.highlight:showHighlightNoteOrDialog(1); check("own comment: thread, can be edited", last().kind=="viewer" and button(last(),"Reply") and button(last(),"Edit"))
-q.ui.highlight:showHighlightNoteOrDialog(2); check("someone else's: thread", last().kind=="viewer" and button(last(),"Reply") and not button(last(),"Edit") and edits==0)
+placed[1].note="mine"; q.ui.highlight:showHighlightNoteOrDialog(1); check("own comment: thread, can be edited", last().kind=="viewer" and button(last(),"Reply") and canEdit(last()))
+q.ui.highlight:showHighlightNoteOrDialog(2); check("someone else's: thread", last().kind=="viewer" and button(last(),"Reply") and not canEdit(last()) and edits==0)
 placed=update(true,function() return nil,"no" end); check("failed fetch is said", #placed==0 and last().text:find("were not imported",1,true) and last().ok_text=="Try again")
 new_pdf=nil
 -- The question after closing a PDF waits while another book is open
@@ -524,7 +566,7 @@ check("words around a note", contextFor({page=1,pboxes=boxes})~=nil); check("non
 p=fresh{reply="ok"}; local FB=mods["ol/feedback"]; local open=FB.open; FB.NOT_FOUND,FB.UNCLEAR,FB.NO_WORDS="nf","uc","nw"
 local why; FB.open=function() return {close=function() end,source=function() return nil,why end} end
 local closed=0; local hl={selected_text={},onClose=function() closed=closed+1 end}
-why="nf"; p:suggestEdit(hl,"word"); check("not in the source", last().kind=="info" and last().text:find("not in the project's LaTeX files",1,true) and closed==1)
+why="nf"; p:suggestEdit(hl,"word"); check("not in the source", last().kind=="info" and last().text:find("not found in the project's LaTeX files",1,true) and closed==1)
 why="uc"; p:suggestEdit(hl,"word"); check("unclear which words", last().kind=="confirm" and last().text:find("more than once",1,true) and last().ok_text=="Add comment")
 last().ok_callback(); check("a comment instead", last().kind=="input" and last().title=="Add comment" and closed==1)
 why="nw"; p:suggestEdit(hl,"word"); check("only its line is known", last().kind=="confirm" and last().text:find("nothing to edit",1,true)); last().cancel_callback(); check("or not", closed==2)

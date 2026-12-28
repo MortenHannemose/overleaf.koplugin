@@ -42,6 +42,13 @@ function Overleaf:authorName(message, short)
     return _("Someone")
 end
 
+--- Whether the user wrote a message.
+function Overleaf:isOwn(message)
+    local account = self:read("account")
+    return message.own or (type(message.user) == "table" and message.user.email ~= nil
+        and account ~= nil and message.user.email == account.email)
+end
+
 --- Puts a thread's messages on the highlight that shows it, for
 -- showImported(); on a collaborator's comment also as its note.
 function Overleaf:setMessages(item, messages)
@@ -49,7 +56,8 @@ function Overleaf:setMessages(item, messages)
     for _i, message in ipairs(messages) do
         local author = self:authorName(message)
         table.insert(lines, author .. ": " .. message.content)
-        table.insert(kept, { user = { first_name = author }, content = message.content, timestamp = message.timestamp })
+        table.insert(kept, { user = { first_name = author }, content = message.content, timestamp = message.timestamp,
+            id = message.id, own = self:isOwn(message) or nil })
     end
     if item.overleaf_imported then item.note = table.concat(lines, "\n") end
     item.overleaf_messages = kept
@@ -252,26 +260,25 @@ function Overleaf:showComments(project_id)
                 menu:switchItemTable(title(), items, -1) -- -1: stay on this page
             end
         end
-        local account = self:read("account")
         local function line(message)
             return self:authorName(message, true) .. ": " .. message.content:gsub("%s+", " ")
         end
         for _i, comment in ipairs(list) do
             local first = comment.thread.messages[1]
             local own = places[comment.thread_id]
-            local function edited(text)
-                first.content = Notes.splitComment(first.content) .. text
+            comment.on_edited = function()
                 for _j, item in ipairs(items) do
-                    if item.comment == comment then item.text = line(first) end
+                    if item.comment == comment then item.text = line(comment.thread.messages[1]) end
                 end
                 menu:switchItemTable(title(), items, -1)
             end
             if own and not own.overleaf_imported then
-                if not own.overleaf_replacement then
-                    comment.edit = function() self:editNote(own, edited) end
+                comment.edit = not own.overleaf_replacement and function()
+                    self:editNote(own, function(text)
+                        first.content = Notes.splitComment(first.content) .. text
+                        comment.on_edited()
+                    end)
                 end
-            elseif account and account.email and type(first.user) == "table" and first.user.email == account.email then
-                comment.edit = function() self:editOnOverleaf(project_id, comment, edited) end
             end
             table.insert(items, {
                 comment = comment,
@@ -288,25 +295,76 @@ function Overleaf:showComments(project_id)
     end)
 end
 
---- Changes the user's own comment that is not on the open PDF.
--- @param on_saved function(text)
-function Overleaf:editOnOverleaf(project_id, comment, on_saved)
-    local message = comment.thread.messages[1]
-    local prefix, text = Notes.splitComment(message.content)
-    local function save(note)
+--- Whether a message of a thread can be edited here: the user's own ones. The
+-- first one may be a note on this device (comment.edit), or a suggested edit
+-- that became a comment (comment.edit = false).
+function Overleaf:isEditable(comment, i)
+    if i == 1 and comment.edit ~= nil then return comment.edit and true or false end
+    local message = comment.thread.messages[i]
+    return message.id ~= nil and self:isOwn(message)
+end
+
+--- Asks for the text of a message. The dialog stays until close() is called,
+-- so the text is not lost when it cannot be sent.
+-- @param on_send function(text, close)
+local function writeMessage(title, text, send_label, on_send)
+    local dialog
+    local function close() UIManager:close(dialog) end
+    dialog = InputDialog:new{
+        title = title,
+        input = text,
+        allow_newline = true,
+        text_height = Widgets.commentHeight(text),
+        buttons = { {
+            { text = _("Cancel"), id = "close", callback = close },
+            {
+                text = send_label,
+                callback = function()
+                    local new = dialog:getInputText()
+                    if not new:match("%S") or new == text then return close() end
+                    dialog:onCloseKeyboard()
+                    on_send(new, close)
+                end,
+            },
+        } },
+    }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+
+--- Changes a message the user wrote, directly on Overleaf. When it was changed
+-- there too, it is not replaced before the user knows.
+-- @param on_saved function(), after changing message.content too
+function Overleaf:editOnOverleaf(project_id, thread_id, message, on_saved)
+    local known = message.content
+    local _prefix, text = Notes.splitComment(known)
+    writeMessage(_("Edit comment"), text, _("Save"), function(new, close)
         self:runOnline(function(progress)
             progress(_("Changing the comment…"))
+            local content
             local done = self:try(self:accountSession(), "account", _("Could not change the comment: %1"), function(session)
-                return session:editMessage(project_id, comment.thread_id, message.id, prefix .. note)
-            end, { retry = function() save(note) end })
+                local threads, err = session:threads(project_id)
+                if not threads then return nil, err end
+                local current
+                for _i, other in ipairs(threads[thread_id] and threads[thread_id].messages or {}) do
+                    if other.id == message.id then current = other.content end
+                end
+                if not current then return nil, _("the comment is no longer on Overleaf") end
+                local prefix, theirs = Notes.splitComment(current)
+                content = prefix .. new
+                if current ~= known and current ~= content then
+                    known = current
+                    return nil, T(_("it was changed on Overleaf too, to “%1”. Save again to replace that with yours"), theirs)
+                end
+                return session:editMessage(project_id, thread_id, message.id, content)
+            end)
             if done then
                 Trapper:clear()
-                on_saved(note)
+                close()
+                message.content = content
+                on_saved()
             end
         end)
-    end
-    self:askForNote(_("Edit comment"), text, function(note)
-        if note and note ~= text then save(note) end
     end)
 end
 
@@ -379,6 +437,8 @@ function Overleaf:showImported(project_id, item)
             messages[1] = { user = { first_name = own and _("You") or _("Comment") }, content = item.note or "",
                 timestamp = (item.overleaf_sent or 0) * 1000 }
         end
+        local edit
+        if own then edit = not item.overleaf_replacement and function() self:editNote(item) end end
         return {
             quoted = item.text,
             thread = { messages = messages },
@@ -387,8 +447,7 @@ function Overleaf:showImported(project_id, item)
             resolved = item.overleaf_resolved,
             approximate = item.overleaf_approximate,
             rough = item.overleaf_rough,
-            edit = own and not item.overleaf_replacement and not item.overleaf_resolved
-                and function() self:editNote(item) end or nil,
+            edit = edit,
         }
     end
     local can_write = self:read("account") ~= nil
@@ -405,7 +464,7 @@ function Overleaf:showImported(project_id, item)
         local messages = {}
         for _i, message in ipairs(thread.messages) do
             table.insert(messages, { user = { first_name = self:authorName(message) },
-                content = message.content, timestamp = message.timestamp })
+                content = message.content, timestamp = message.timestamp, id = message.id, own = self:isOwn(message) })
         end
         return { messages = messages, resolved = thread.resolved and true or false }
     end, function(answer)
@@ -415,7 +474,7 @@ function Overleaf:showImported(project_id, item)
         if answer.messages then
             for i, message in ipairs(answer.messages) do
                 local known = item.overleaf_messages and item.overleaf_messages[i]
-                if not known or known.content ~= message.content then changed = true end
+                if not known or known.content ~= message.content or known.id ~= message.id then changed = true end
             end
             if before ~= #answer.messages then changed = true end
             self:setMessages(item, answer.messages)
@@ -504,15 +563,19 @@ end
 
 --- @param list_menu optional: the list the comment was opened from
 -- @param on_resolved optional function(comment)
-function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resolved)
+-- @param position optional: how far down to start, from 0 to 1
+function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resolved, position)
     local thread = comment.thread
     local parts = {}
-    for _i, message in ipairs(thread.messages) do
+    for i, message in ipairs(thread.messages) do
+        local can_edit = can_write and not comment.resolved and self:isEditable(comment, i)
         table.insert(parts, Widgets.section("<b>" .. Widgets.html(self:authorName(message)) .. "</b> · "
-            .. Widgets.html(when((message.timestamp or 0) / 1000)), Widgets.html(message.content)))
+            .. Widgets.html(when((message.timestamp or 0) / 1000))
+            .. (can_edit and " · <b>" .. Widgets.html(_("Edit")) .. "</b>" or ""),
+            Widgets.html(message.content), can_edit and "edit:" .. i))
     end
     local function remark(text)
-        table.insert(parts, Widgets.section(Widgets.html(text), ""))
+        table.insert(parts, Widgets.remark(text))
     end
 
     if comment.quoted == "" then
@@ -544,7 +607,7 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
     end
     local function reply()
         comment.used = true
-        local dialog, tried
+        local tried, messages_now
         --- Sends the reply, unless an earlier try did arrive after all.
         local function post(session, text)
             if tried then
@@ -556,42 +619,35 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
                 end
             end
             tried = true
-            return session:postMessage(project_id, comment.thread_id, text)
+            local ok, err = session:postMessage(project_id, comment.thread_id, text)
+            if not ok then return nil, err end
+            -- To know the reply's id, which editing it needs.
+            local threads = session:threads(project_id)
+            local messages = threads and threads[comment.thread_id] and threads[comment.thread_id].messages or {}
+            for _i, message in ipairs(messages) do
+                if message.content == text then messages_now = messages end
+            end
+            return true
         end
-        dialog = InputDialog:new{
-            title = _("Reply"),
-            allow_newline = true,
-            text_height = Widgets.commentHeight(),
-            buttons = { {
-                { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
-                {
-                    text = _("Send"),
-                    callback = function()
-                        local text = dialog:getInputText()
-                        if not text:match("%S") then
-                            UIManager:close(dialog)
-                            return
-                        end
-                        -- The dialog stays until the reply is sent, so the
-                        -- text is not lost when that fails.
-                        dialog:onCloseKeyboard()
-                        act(_("Sending reply…"), _("Could not send the reply: %1"), function(session)
-                            return post(session, text)
-                        end, function()
-                            UIManager:close(dialog)
-                            table.insert(thread.messages,
-                                { user = { first_name = _("You") }, content = text, timestamp = os.time() * 1000 })
-                            self:changeImported(project_id, comment.thread_id, function(item)
-                                self:setMessages(item, thread.messages)
-                            end)
-                            self:showThread(project_id, comment, can_write, list_menu, on_resolved)
-                        end)
-                    end,
-                },
-            } },
-        }
-        UIManager:show(dialog)
-        dialog:onShowKeyboard()
+        writeMessage(_("Reply"), nil, _("Send"), function(text, close)
+            act(_("Sending reply…"), _("Could not send the reply: %1"), function(session)
+                return post(session, text)
+            end, function()
+                close()
+                if messages_now then
+                    -- The user's own note may have changes that are not sent yet.
+                    if comment.edit then messages_now[1] = thread.messages[1] end
+                    thread.messages = messages_now
+                else
+                    table.insert(thread.messages,
+                        { user = { first_name = _("You") }, content = text, timestamp = os.time() * 1000 })
+                end
+                self:changeImported(project_id, comment.thread_id, function(item)
+                    self:setMessages(item, thread.messages)
+                end)
+                self:showThread(project_id, comment, can_write, list_menu, on_resolved, 1)
+            end)
+        end)
     end
     local function resolve()
         comment.used = true
@@ -609,6 +665,25 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
         })
     end
 
+    local function edit(link)
+        local i = tonumber(link:match("^edit:(%d+)$"))
+        if not i then return end
+        comment.used = true
+        if i == 1 and comment.edit then
+            UIManager:close(viewer)
+            comment.edit()
+            return
+        end
+        self:editOnOverleaf(project_id, comment.thread_id, thread.messages[i], function()
+            local box = viewer.scroll_widget.htmlbox_widget
+            local middle = (box.page_number - 0.5) / box.page_count -- of the page now shown
+            UIManager:close(viewer)
+            self:changeImported(project_id, comment.thread_id, function(item) self:setMessages(item, thread.messages) end)
+            if comment.on_edited then comment.on_edited() end
+            self:showThread(project_id, comment, can_write, list_menu, on_resolved, middle)
+        end)
+    end
+
     local row = {}
     if comment.page and self.ui.document then
         table.insert(row, {
@@ -622,16 +697,6 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
     end
     if can_write then
         table.insert(row, { text = _("Reply"), callback = reply })
-        if comment.edit then
-            table.insert(row, {
-                text = _("Edit"),
-                callback = function()
-                    comment.used = true
-                    UIManager:close(viewer)
-                    comment.edit()
-                end,
-            })
-        end
         if not comment.resolved then
             table.insert(row, { text = _("Resolve"), callback = resolve })
         end
@@ -639,7 +704,7 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
     table.insert(row, { text = _("Close"), callback = function() UIManager:close(viewer) end })
 
     viewer = Widgets.textWindow(comment.quoted == "" and _("Comment") or "“" .. Widgets.shorten(comment.quoted, 100) .. "”",
-        parts, { row })
+        parts, { row }, edit)
     comment.viewer = viewer
     local on_close_widget = viewer.onCloseWidget
     viewer.onCloseWidget = function(...)
@@ -647,6 +712,7 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
         if on_close_widget then return on_close_widget(...) end
     end
     UIManager:show(viewer)
+    if position and viewer.scroll_widget then viewer.scroll_widget:scrollToRatio(position) end
 end
 
 return Overleaf
