@@ -44,13 +44,4 @@ function Notes.pendingNotes(annotations)
     return pending
 end
 
---- All notes and suggested edits, sent or not.
-function Notes.allNotes(annotations)
-    local notes = {}
-    for _i, item in ipairs(annotations or {}) do
-        if Notes.isNote(item) then table.insert(notes, item) end
-    end
-    return notes
-end
-
 return Notes

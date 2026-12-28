@@ -284,22 +284,14 @@ local function onceOpen(project_id, action)
     end)
 end
 
---- How to give feedback, and when it is sent. Shown with the first PDF
--- that can be commented on, and with the first that cannot.
-function Overleaf:explainNotes(project_id)
-    local can_comment = self:canComment(project_id)
-    local text = T(_("Welcome! In an Overleaf PDF, you can select text and choose \"%1\" or \"Suggest edit\"."),
-        can_comment and _("Add comment") or _("Add note"))
-    if not can_comment then
-        text = text .. "\n\n" .. _("Your notes stay on this device, because you can only read this project. To send them to the authors yourself, use Export notes in the Overleaf menu.")
-    else
-        text = text .. "\n\n" .. ({
-            auto = _("Each note is sent to Overleaf when you save it, if Wi-Fi is on."),
-            ask = _("When you close the PDF, you are asked whether to send your notes to Overleaf."),
-            manual = _("Your notes stay on this device until you send them from the Overleaf menu."),
-        })[self:sending()] .. "\n\n" .. _("You can change this under Overleaf → Settings → Send notes.")
-    end
-    notify(text)
+--- How to give feedback, and when it is sent. Shown with the first PDF that
+-- can be commented on.
+function Overleaf:explainNotes()
+    notify(_("Welcome! In an Overleaf PDF, you can select text and choose \"Add comment\" or \"Suggest edit\".") .. "\n\n" .. ({
+        auto = _("Each note is sent to Overleaf when you save it, if Wi-Fi is on."),
+        ask = _("When you close the PDF, you are asked whether to send your notes to Overleaf."),
+        manual = _("Your notes stay on this device until you send them from the Overleaf menu."),
+    })[self:sending()] .. "\n\n" .. _("You can change this under Overleaf → Settings → Send notes."))
 end
 
 --- Before an update, offers to send unsent notes, because a new PDF can move
@@ -313,6 +305,17 @@ function Overleaf:askBeforeUpdate(project_id, file, update)
     local plain = 0
     for _i, item in ipairs(annotations) do
         if Notes.isPlainHighlight(item) then plain = plain + 1 end
+    end
+    if not self:canComment(project_id) then
+        local count = pending + plain
+        if count == 0 then return false end
+        UIManager:show(ConfirmBox:new{
+            text = _("Update this PDF?") .. "\n\n" .. T(N_("Your highlight stays at its place on the page, which may have other text in the new version.",
+                "Your %1 highlights stay at their places on the page, which may have other text in the new version.", count), count),
+            ok_text = _("Update"),
+            ok_callback = update,
+        })
+        return true
     end
     local about_plain = plain > 0
         and T(N_("1 highlight without a note will be removed.", "%1 highlights without a note will be removed.", plain), plain)
@@ -337,14 +340,15 @@ function Overleaf:askBeforeUpdate(project_id, file, update)
             end,
         } }
     end
-    local buttons = { button(_("Update anyway"), update), button(_("Cancel")) }
-    if self:canComment(project_id) then
-        table.insert(buttons, 1, button(N_("Send it, then update", "Send them, then update", pending), function()
+    local buttons = {
+        button(N_("Send it, then update", "Send them, then update", pending), function()
             self:sendNotes(project_id, function(all_sent)
                 if all_sent then update() end
             end)
-        end))
-    end
+        end),
+        button(_("Update anyway"), update),
+        button(_("Cancel")),
+    }
     dialog = ButtonDialog:new{
         title = T(N_("1 note on this PDF has not been sent to Overleaf. In the new version, its highlight may sit on the wrong text.", "%1 notes on this PDF have not been sent to Overleaf. In the new version, their highlights may sit on the wrong text.", pending), pending)
             .. (about_plain and "\n\n" .. about_plain or ""),
@@ -421,9 +425,10 @@ end
 
 --- Highlights belong to the old PDF. The new one starts without anything
 -- Overleaf already has, and without highlights that have no note.
+-- @param keep_plain true to keep those, when the project takes no comments
 -- @param build the compile the old PDF is from, to remember for unsent notes
 -- @return true when something that is on Overleaf was removed
-function Overleaf:clearSentNotes(file, build)
+function Overleaf:clearSentNotes(file, build, keep_plain)
     if lfs.attributes(file, "mode") ~= "file" then return false end
     local notes = self:notesOf(file)
     local to_remove, removed = {}, false
@@ -438,7 +443,7 @@ function Overleaf:clearSentNotes(file, build)
             table.insert(to_remove, item)
             removed = true
         elseif Notes.isPlainHighlight(item) then
-            table.insert(to_remove, item)
+            if not keep_plain then table.insert(to_remove, item) end
         elseif not item.overleaf_build then
             if not contextFor then contextFor, closePdf = self:contextFinder(file, build) end
             item.overleaf_context = contextFor(item) -- to find its passage later
@@ -494,11 +499,11 @@ function Overleaf:download(project_id, name, opts)
         local wanted = self:read("auto_comments") == true
         -- Stopping skips the comments but keeps the new PDF.
         local comments = wanted and self:commentsFor(session, project_id, temp, compiled) or nil
-        local removed = self:clearSentNotes(file, record.build)
+        local removed = self:clearSentNotes(file, record.build, not self:canComment(project_id))
 
-        local first = true
+        local first = self:canComment(project_id)
         for id in pairs(projects) do
-            if self:canComment(id) == self:canComment(project_id) then first = false end
+            if self:canComment(id) then first = false end
         end
         record.name = name
         record.file = file
@@ -525,7 +530,7 @@ function Overleaf:download(project_id, name, opts)
         elseif (removed or wanted) and not comments then
             onceOpen(project_id, function(plugin) plugin:explainMissing(project_id, wanted) end)
         elseif first then
-            onceOpen(project_id, function(plugin) plugin:explainNotes(project_id) end)
+            onceOpen(project_id, function(plugin) plugin:explainNotes() end)
         end
     end)
 end

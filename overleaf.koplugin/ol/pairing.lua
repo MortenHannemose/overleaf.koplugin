@@ -1,9 +1,6 @@
 --[[--
-Moves text between the e-reader and a phone or computer on the same Wi-Fi
-network, so nothing long has to be typed on the e-reader:
-
-- Pairing:start() receives a sharing link or session cookie.
-- Pairing:share() hands notes to the phone, to copy, download or email.
+Receives a sharing link or session cookie from a phone or computer on the same
+Wi-Fi network, so nothing long has to be typed on the e-reader.
 
 While its screen is open, the reader serves a small web page on the local
 network. The page's address contains a random key and is shown as a QR code.
@@ -96,7 +93,7 @@ the reader in its Overleaf menu, under Settings.</p>
 
 local LINK = [[
 <h3>One project, by its sharing link</h3>
-<p>Gives read-only access to one project; you can read it and export your notes.
+<p>Gives read-only access to one project; your notes stay on the reader.
 The project owner opens the project on overleaf.com, chooses <i>Share</i>,
 turns on link sharing and copies the <i>view</i> link.</p>
 <form method="post" action="/{{key}}/add">
@@ -112,23 +109,6 @@ local DONE = [[
 <p>You can close this page.</p>
 ]]
 
-local SHARE = [[
-<h2>{{title}}</h2>
-<p><button id="copy" type="button">Copy</button>
-<a class="button" href="/{{key}}/{{file}}" download>Download</a>
-<a class="button" href="{{mailto}}">Email</a></p>
-<textarea id="notes" rows="22" readonly>{{text}}</textarea>
-<script>
-document.getElementById("copy").onclick = function () {
-  var t = document.getElementById("notes");
-  t.focus(); t.select(); t.setSelectionRange(0, t.value.length);
-  var ok = false;
-  try { ok = document.execCommand("copy"); } catch (e) {}
-  this.textContent = ok ? "Copied" : "Select the text and copy it";
-};
-</script>
-]]
-
 -- The screen with the QR code ------------------------------------------------
 
 local PairingScreen = InputContainer:extend{
@@ -136,7 +116,6 @@ local PairingScreen = InputContainer:extend{
     url = nil,
     address_text = nil, -- shown above the address
     qr_text = nil, -- shown above the QR code
-    address_first = false, -- with a small QR code below it, instead of a large one on top
     dismiss_callback = nil,
 }
 
@@ -152,7 +131,7 @@ function PairingScreen:init()
             }
         }
     end
-    local size = math.floor(math.min(Screen:getWidth(), Screen:getHeight()) * (self.address_first and 0.3 or 0.4))
+    local size = math.floor(math.min(Screen:getWidth(), Screen:getHeight()) * 0.3)
     local text_width = math.floor(Screen:getWidth() * 0.85)
     local face = Font:getFace("infofont")
     local function text(content, bold)
@@ -164,7 +143,7 @@ function PairingScreen:init()
     local address = { text(self.address_text), gap(1), text(self.url, true) }
     local code = { text(self.qr_text), gap(2), QRWidget:new{ text = self.url, width = size, height = size } }
     local group = VerticalGroup:new{ align = "center" }
-    for _i, part in ipairs(self.address_first and { address, code } or { code, address }) do
+    for _i, part in ipairs({ address, code }) do
         for _j, widget in ipairs(part) do table.insert(group, widget) end
         table.insert(group, gap(4))
     end
@@ -320,7 +299,6 @@ local function serve(handler, texts, on_close)
         url = url,
         address_text = texts.address,
         qr_text = texts.qr,
-        address_first = texts.address_first,
         dismiss_callback = function()
             UIManager:removeZMQ(queue)
             server:stop()
@@ -376,41 +354,12 @@ function Pairing:start(on_submit, on_done)
     {
         address = _("To connect your Overleaf account, type this address into the browser of a computer on the same Wi-Fi network, and follow the steps there:"),
         qr = _("Do you only have a sharing link? Then you can also scan this code with your phone:"),
-        address_first = true,
     },
     function()
         if on_done then
             on_done(outcome ~= nil, outcome and outcome.message)
         end
     end)
-end
-
---- Offers a text to a phone or computer, to copy, download or email.
--- @param title shown on the page and used as the email subject
--- @param text the text
--- @param filename name for the download, e.g. "Paper - notes.txt"
--- @param remark optional extra line for the screen
--- @return true, or nil + error message
-function Pairing:share(title, text, filename, remark)
-    local file = util.urlEncode(filename)
-    local mailto = "mailto:?subject=" .. util.urlEncode(title) .. "&body=" .. util.urlEncode(text)
-    return serve(function(method, path, _body, _url, key)
-        if method == "GET" and path == "/" then
-            return "200 OK", htmlPage(fill(SHARE, {
-                title = util.htmlEscape(title), key = key, file = file,
-                mailto = util.htmlEscape(mailto), text = util.htmlEscape(text),
-            }))
-        end
-        if method == "GET" and path == "/" .. file then
-            return "200 OK", text, "text/plain; charset=utf-8"
-        end
-        return "404 Not Found", "Not found", "text/plain"
-    end,
-    {
-        qr = (remark and remark .. "\n\n" or "")
-            .. _("To copy, download or email your notes, scan this code with a phone on the same Wi-Fi network:"),
-        address = _("Or type this address into the browser of a computer on that network:"),
-    })
 end
 
 return Pairing

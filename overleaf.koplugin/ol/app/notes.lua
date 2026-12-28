@@ -1,5 +1,5 @@
 --[[--
-Part of the plugin (see main.lua): notes on a PDF, and sending or exporting them.
+Part of the plugin (see main.lua): notes on a PDF, and sending them.
 ]]
 
 local logger = require("logger")
@@ -12,7 +12,6 @@ local NetworkMgr = require("ui/network/manager")
 local Notification = require("ui/widget/notification")
 local Trapper = require("ui/trapper")
 local UIManager = require("ui/uimanager")
-local filemanagerutil = require("apps/filemanager/filemanagerutil")
 local lfs = require("libs/libkoreader-lfs")
 local util = require("util")
 local Size = require("ui/size")
@@ -109,8 +108,7 @@ end
 --- Draws a line under unsent notes on the visible pages, on top of their
 -- normal highlight.
 function Overleaf:underlineUnsent(bb)
-    local project_id = self:currentProject()
-    if not project_id or not self:canComment(project_id) then return end
+    if not self:commentProject() then return end
     local view, document = self.ui.view, self.ui.document
     local pending = self:pendingNotes()
     for _i, page in ipairs(view:getCurrentPageList()) do
@@ -125,10 +123,6 @@ function Overleaf:underlineUnsent(bb)
             end
         end
     end
-end
-
-function Overleaf:allNotes()
-    return Notes.allNotes(self.ui.annotation and self.ui.annotation.annotations)
 end
 
 --- The note KOReader shows for a suggested edit.
@@ -253,109 +247,6 @@ function Overleaf:compileApart(project_id, main_file)
     end, false, 300)
 end
 
---- Notes as plain text, for the authors.
--- @param located list parallel to `items`: { file, line, placement } or false
-local function formatNotes(name, downloaded, items, located)
-    local out = { T(_("Notes on \"%1\""), name) }
-    if downloaded then
-        table.insert(out, T(N_("1 note, made on the PDF from %2", "%1 notes, made on the PDF from %2", #items),
-            #items, os.date("%d %b %Y %H:%M", downloaded)))
-    end
-    table.insert(out, "")
-    for i, item in ipairs(items) do
-        local parts = {}
-        local where = located[i]
-        if where then
-            table.insert(parts, where.placement == "exact" and T(_("%1, line %2"), where.file, where.line)
-                or T(_("%1, around line %2"), where.file, where.line))
-        end
-        local page = highlightPoint(item) or (type(item.page) == "number" and item.page)
-        if page then
-            table.insert(parts, T(_("page %1"), page))
-        end
-        table.insert(out, i .. ". " .. table.concat(parts, " · "))
-        local quoted = util.cleanupSelectedText(item.text):gsub("%s+", " ")
-        table.insert(out, "   “" .. quoted .. "”")
-        if item.overleaf_replacement then
-            table.insert(out, "   " .. (item.overleaf_replacement == "" and _("Delete this passage.")
-                or T(_("Replace with: “%1”"), item.overleaf_replacement)))
-        end
-        local note = ownNote(item)
-        if note then
-            for line in (note .. "\n"):gmatch("(.-)\n") do
-                table.insert(out, "   " .. line)
-            end
-        end
-        table.insert(out, "")
-    end
-    return table.concat(out, "\n")
-end
-
---- Exports a project's notes as text: with their place in the LaTeX
--- source when Overleaf can be reached, offered to a phone or computer and
--- saved next to the PDF. Works with a sharing link alone.
-function Overleaf:exportNotes(project_id)
-    local record = (self:read("projects") or {})[project_id]
-    if not record or not record.file then return end
-    local items = Notes.allNotes(self:notesOf(record.file).annotations)
-    if #items == 0 then
-        notify(_("There are no notes on this PDF yet. Highlight text and add a note to make one."))
-        return
-    end
-    -- Offline the notes are saved with page numbers only.
-    local function export(progress, online)
-        progress(_("Finding your notes in the LaTeX source…"))
-        -- Where each note is in the source; false when that cannot be found.
-        local located = {}
-        local session, key, feedback
-        local reason = _("Wi-Fi is off")
-        if online then
-            session, key = self:readerSession(project_id)
-            reason = key -- the message, when there is no session
-        end
-        if session then
-            local err
-            feedback, err = Feedback:open(session, project_id, true)
-            reason = not feedback and self:failureReason(session, key, err) or nil
-        end
-        if feedback then
-            local hintFor = self:hintFinder(session, project_id, record)
-            local contextFor, closePdf = self:contextFinder(record.file, record.build)
-            for index, item in ipairs(items) do
-                located[index] = feedback:where(item.text, hintFor(item), contextFor(item)) or false
-            end
-            closePdf()
-            feedback:close()
-            self:keepSession(session, key)
-        end
-        Trapper:clear()
-
-        local name = record.name or project_id
-        local text = formatNotes(name, record.downloaded, items, located)
-        local filename = util.getSafeFilename(name .. " - notes") .. ".txt"
-        local path = record.file:match("^(.*)/") .. "/" .. filename
-        local f, open_err = io.open(path, "w")
-        if f then
-            f:write(text)
-            f:close()
-        end
-        local saved = f and T(_("Saved as %1"), filemanagerutil.abbreviate(path))
-            or T(_("Could not save them on this device: %1"), open_err)
-        if reason then
-            saved = saved .. "\n\n" .. T(_("Without the places in the LaTeX source: %1."), reason)
-        end
-        if not require("ol/pairing"):share(T(_("Notes on \"%1\""), name), text, filename, saved) then
-            notify(saved)
-        end
-    end
-    if NetworkMgr:isOnline() then
-        self:runOnline(function(progress) export(progress, true) end)
-    else
-        export(function() end, false)
-    end
-end
-
-
 function Overleaf:addHighlightButton()
     -- KOReader sorts the buttons by these names. This takes the place of
     -- "02_highlight", which is hidden, so all others stay where they are.
@@ -363,7 +254,7 @@ function Overleaf:addHighlightButton()
         return {
             text = _("Suggest edit"),
             show_in_highlight_dialog_func = function()
-                return self:currentProject() ~= nil
+                return self:commentProject() ~= nil
             end,
             callback = function()
                 local selected = this.selected_text and this.selected_text.text
@@ -374,7 +265,7 @@ function Overleaf:addHighlightButton()
     end)
 end
 
---- Adapts KOReader's highlight menu to Overleaf PDFs. Highlights without a
+--- Adapts KOReader's highlight menu to PDFs that take comments. Highlights without a
 -- note cannot be sent, so it does not offer them. Notes have a dialog of
 -- their own, which makes the highlight only once there is text to save.
 function Overleaf:adaptHighlightMenu()
@@ -389,13 +280,12 @@ function Overleaf:adaptHighlightMenu()
         end)
     end
     change("02_highlight", function(button)
-        button.show_in_highlight_dialog_func = function() return self:currentProject() == nil end
+        button.show_in_highlight_dialog_func = function() return self:commentProject() == nil end
     end)
     change("04_add_note", function(button)
-        local project_id = self:currentProject()
-        if not project_id then return end
-        if self:canComment(project_id) then button.text = _("Add comment") end
-        button.callback = function() self:addNote(highlight, button.text) end
+        if not self:commentProject() then return end
+        button.text = _("Add comment")
+        button.callback = function() self:addNote(highlight) end
     end)
 end
 
@@ -435,8 +325,7 @@ end
 --- Asks for the text of a note.
 -- @param on_done function(text), with nil when cancelled or left empty
 -- @param on_delete optional function(), adds a button for it
--- @param is_comment whether to call it a comment when asking to delete it
-function Overleaf:askForNote(title, text, on_done, on_delete, is_comment)
+function Overleaf:askForNote(title, text, on_done, on_delete)
     local dialog
     local function done(note)
         UIManager:close(dialog)
@@ -447,7 +336,7 @@ function Overleaf:askForNote(title, text, on_done, on_delete, is_comment)
         { text = _("Save"), is_enter_default = true, callback = function() done(dialog:getInputText()) end },
     }
     if on_delete then
-        table.insert(row, 2, deleteButton(is_comment and _("Delete this comment?") or _("Delete this note?"), function()
+        table.insert(row, 2, deleteButton(_("Delete this comment?"), function()
             UIManager:close(dialog)
             on_delete()
         end))
@@ -467,12 +356,12 @@ local function notInSource()
     notify(_("This text was not found in the project's LaTeX files, so it cannot be edited or commented on. LaTeX makes some text by itself, such as the reference list and the table of contents."))
 end
 
-function Overleaf:addNote(highlight, title)
+function Overleaf:addNote(highlight)
     closeHighlightMenu(highlight)
     local writing = true
     local project_id = self:currentProject()
     local place = highlight.selected_text
-    if place and self:canComment(project_id) and self:canSend(project_id) and NetworkMgr:isOnline() then
+    if place and self:canSend(project_id) and NetworkMgr:isOnline() then
         -- Says so while the user writes, instead of after it. Overleaf knows
         -- which file a place comes from: output.bbl and the like are LaTeX's.
         -- A title in the table of contents is in the source all the same.
@@ -489,7 +378,7 @@ function Overleaf:addNote(highlight, title)
             if writing and answer and answer.missing then notInSource() end
         end)
     end
-    self:askForNote(title, nil, function(note)
+    self:askForNote(_("Add comment"), nil, function(note)
         writing = false
         if note then
             self:saveNote(highlight, note)
@@ -503,8 +392,7 @@ end
 -- deleted; the others have Resolve.
 -- @param on_saved optional function(text)
 function Overleaf:editNote(item, on_saved)
-    local is_comment = self:canComment(self:currentProject())
-    self:askForNote(is_comment and _("Edit comment") or _("Edit note"), item.note, function(note)
+    self:askForNote(_("Edit comment"), item.note, function(note)
         if not note or note == item.note then return end
         item.note = note
         local highlight = self.ui.highlight
@@ -517,7 +405,7 @@ function Overleaf:editNote(item, on_saved)
         self:notesOf(self.ui.document.file).remove(item)
         UIManager:setDirty(self.ui.dialog, "ui")
         self:onNoteDeleted(item) -- if it was sent while the dialog was open
-    end or nil, is_comment)
+    end or nil)
 end
 
 --- On an Overleaf PDF, makes a long-press on a single word show the highlight
@@ -532,7 +420,7 @@ function Overleaf:addMenuOnWord()
             highlight[name] = function(this, ...)
                 local text = this.selected_text and this.selected_text.text
                 -- Without text (a scanned page) KOReader has to read the word first.
-                if self:read("menu_on_word") == false or not text or text == "" or not self:currentProject() then
+                if self:read("menu_on_word") == false or not text or text == "" or not self:commentProject() then
                     return original(this, ...)
                 end
                 this.is_word_selection = false
@@ -557,7 +445,7 @@ function Overleaf:addDictionaryButtons()
             row_group = "overleaf",
             show_func = function(popup)
                 return not popup.is_wiki and popup.highlight ~= nil and popup.highlight.selected_text ~= nil
-                    and self:currentProject() ~= nil
+                    and self:commentProject() ~= nil
             end,
             callback = function(popup)
                 local highlight = popup.highlight
@@ -567,10 +455,7 @@ function Overleaf:addDictionaryButtons()
             end,
         })
     end
-    local function noteText()
-        return self:canComment(self:currentProject()) and _("Add comment") or _("Add note")
-    end
-    add("overleaf_1_note", noteText, function(highlight) self:addNote(highlight, noteText()) end)
+    add("overleaf_1_note", function() return _("Add comment") end, function(highlight) self:addNote(highlight) end)
     add("overleaf_2_suggest", function() return _("Suggest edit") end, function(highlight)
         self:suggestEdit(highlight, util.cleanupSelectedText(highlight.selected_text.text))
     end)
@@ -584,10 +469,9 @@ function Overleaf:suggestEdit(highlight, selected)
     local project_id = self:currentProject()
     local session = self:accountSession()
     -- Not isConnected(): on Wi-Fi without internet, runOnline() does nothing.
-    if not (project_id and session and NetworkMgr:isOnline()) then
-        -- Without an account, editing the source is never possible: say nothing.
-        self:editSuggestion(highlight, selected, nil, session
-            and (NetworkMgr:isConnected() and _("there is no internet connection") or _("Wi-Fi is off")))
+    if not NetworkMgr:isOnline() then
+        self:editSuggestion(highlight, selected, nil,
+            NetworkMgr:isConnected() and _("there is no internet connection") or _("Wi-Fi is off"))
         return
     end
     self:runOnline(function(progress)
@@ -631,7 +515,7 @@ function Overleaf:cannotSuggest(highlight, reason)
             or _("These exact words are not in the LaTeX source, so there is nothing to edit."))
             .. "\n\n" .. _("Add a comment instead?"),
         ok_text = _("Add comment"),
-        ok_callback = function() self:addNote(highlight, _("Add comment")) end,
+        ok_callback = function() self:addNote(highlight) end,
         cancel_callback = function() highlight:onClose() end,
     })
 end
@@ -799,8 +683,8 @@ end
 function Overleaf:sendNotes(project_id, on_done, background)
     local session = self:accountSession()
     if not session or not self:canComment(project_id) then
-        notify(session and _("You can read this project but not comment on it. Use Export notes to send your notes to the authors yourself.")
-            or _("Sending comments needs your Overleaf account; a sharing link is read-only.\n\nYou can connect your account from the Overleaf menu, or use Export notes to send your notes to the authors yourself."))
+        notify(session and _("You can read this project but not comment on it.")
+            or _("Sending comments needs your Overleaf account; a sharing link is read-only. You can connect your account from the Overleaf menu."))
         return
     end
     local record = (self:read("projects") or {})[project_id]

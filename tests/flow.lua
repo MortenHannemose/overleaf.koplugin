@@ -54,7 +54,6 @@ local mods = {
  ["ui/widget/notification"]={ notify=function(_,text) shown[#shown+1]={kind="brief",text=text} end },
  ["document/documentregistry"]={ openDocument=function() return new_pdf end },
  ["ui/widget/inputdialog"]={ input_face={size=20}, new=function(_,o) o.kind="input"; o.onShowKeyboard=function() end; o.onCloseKeyboard=function() end; o.getInputText=function() return o.typed end; return o end }, datastorage={ getSettingsDir=function() return "." end },
- ["ol/pairing"]={ share=function(_,_t,_text,_f,remark) shown[#shown+1]={kind="share",text=remark} return true end },
  ["apps/filemanager/filemanagerutil"]={ abbreviate=function(x) return x end },
  ["libs/libkoreader-lfs"]={ attributes=function(f) return not missing[f] and "file" or nil end },
  util={ htmlEscape=function(x) return (x:gsub("[&<>]",{["&"]="&amp;",["<"]="&lt;",[">"]="&gt;"})) end, getSafeFilename=function(x) return x end, cleanupSelectedText=function(x) return x end, arrayContains=function(t,x) for _,v in ipairs(t) do if v==x then return true end end end },
@@ -155,18 +154,17 @@ p.ui.annotation.annotations={}; items=p:menuItems(); check("nothing to send: gre
 store.sending="auto"; menu_is("automatic: no sending", "Projects, Update PDF, Comments, Main LaTeX file, Settings")
 p.ui.annotation.annotations={{drawer="x",text="t",note="n",page=1}}; menu_is("automatic: waiting", "Projects, Update PDF, Send 1 waiting note, Comments, Main LaTeX file, Settings")
 store.account.ended=true; check("ended login", names(p:menuItems()):find("Login ended",1,true)); store.account.ended=nil
-store.listing={{id="p",name="n",access="readOnly"}}; menu_is("read-only collaborator", "Projects, Update PDF, Comments, Export 1 note, Main LaTeX file, Settings")
+store.listing={{id="p",name="n",access="readOnly"}}; menu_is("read-only collaborator", "Projects, Update PDF, Comments, Main LaTeX file, Settings")
 p:sendNotes("p"); check("read-only: told", #shown==1 and shown[1].text:find("not comment on it",1,true))
-store.listing=nil; store.links={p={name="n"}}; menu_is("link beside an account", "Projects, Update PDF, Export 1 note, Main LaTeX file, Settings")
-store.account=nil; menu_is("link only", "Projects, Update PDF, Export 1 note, Main LaTeX file, Settings")
-store.links=nil; menu_is("not connected, with a PDF", "Connect, Export 1 note, Settings")
+store.listing=nil; store.links={p={name="n"}}; menu_is("link beside an account", "Projects, Update PDF, Main LaTeX file, Settings")
+store.account=nil; menu_is("link only", "Projects, Update PDF, Main LaTeX file, Settings")
+store.links=nil; menu_is("not connected, with a PDF", "Connect, Settings")
 p.ui.document=nil; menu_is("not connected", "Connect, Settings")
 check("no account in settings", names(items[2].sub_item_table_func()):find("^Send notes"))
 store.account={cookie="a"}; menu_is("menu without PDF", "Projects, Settings")
 -- One setting for sending, also from the two of version 0.1.1
 p=fresh(); store.sending=nil; p:explainNotes("p"); check("first PDF: says when notes are sent", last().text:find("when you save it",1,true))
 store.sending="manual"; p:explainNotes("p"); check("first PDF: manual", last().text:find("until you send them",1,true))
-store.account=nil; store.links={p={token="t",name="n"}}; p:explainNotes("p"); check("first PDF: read only", last().text:find("Export notes",1,true) and not last().text:find("Settings",1,true))
 p=fresh(); store.sending=nil; check("automatic by default", p:sending()=="auto"); store.ask_on_close=false; check("old: not asked", p:sending()=="manual"); store.auto_send=true; check("old: automatic", p:sending()=="auto")
 p:sendingMenuItems()[3].callback(); check("chosen", p:sending()=="manual")
 p:onCloseDocument(); check("manual: no reminder", store.prompt==nil); reply="ok"; p:onNetworkConnected(); check("manual: no question on Wi-Fi", #shown==0)
@@ -195,10 +193,10 @@ check("this week", at(2026,2,24,14,32)=="Tue 14:32"); check("a week ago", at(202
 check("clock was wrong", at(2027,1,5,9,0)=="5 Jan 2027")
 -- Gestures
 p=fresh(); p:onDispatcherRegisterActions()
-local calls={}; for _,m in ipairs{"showProjects","sendNotes","download","showComments","getComments","exportNotes"} do p[m]=function(_,id) calls[#calls+1]=m..":"..tostring(id) end end
-for _,g in ipairs{"projects","send_notes","update_pdf","comments","get_comments","export_notes"} do
+local calls={}; for _,m in ipairs{"showProjects","sendNotes","download","showComments","getComments"} do p[m]=function(_,id) calls[#calls+1]=m..":"..tostring(id) end end
+for _,g in ipairs{"projects","send_notes","update_pdf","comments","get_comments"} do
   local o=registered["overleaf_"..g]; check("gesture "..g, p["on"..o.event](p)==true and (o.general==true)==(g=="projects") and (o.reader==true)==(g~="projects")) end
-check("gestures call", table.concat(calls," ")=="showProjects:nil sendNotes:p download:p showComments:p getComments:p exportNotes:p")
+check("gestures call", table.concat(calls," ")=="showProjects:nil sendNotes:p download:p showComments:p getComments:p")
 p.ui.document=nil; calls={}; p:onOverleafSendNotes(); check("gesture without project", #calls==0 and #shown==1)
 -- Whole jobs: sending, updating, comments
 p=fresh{reply="ok"}; local note=p.ui.annotation.annotations[1]; p:sendNotes("p")
@@ -249,7 +247,7 @@ local real_rename=os.rename; os.rename=function() return true end
 p=fresh{reply="ok"}; p.ui.document=nil; store.projects={}; opens(p); p:download("p","Paper")
 check("first PDF: how to comment", last().text:find('choose "Add comment" or',1,true) and last().text:find("send your notes to Overleaf",1,true))
 p=fresh{reply="ok"}; p.ui.document=nil; store.projects={}; store.links={p={name="n"}}; opens(p); p.readerSession=function() return p:accountSession(),"account" end; p:download("p","Paper")
-check("first PDF by link: export", last().text:find("Export notes",1,true) and last().text:find('"Add note"',1,true))
+check("first PDF by link: nothing to explain", last().kind~="info")
 p=fresh{reply="ok"}; p.ui.document=nil; store.projects={z={file="/x/z.pdf",name="z"}}; store.links={z={name="z"}}; opens(p); p:download("p","Paper")
 check("first PDF to comment on, after one by link", last().kind=="info" and last().text:find("send your notes to Overleaf",1,true))
 p=fresh{reply="ok"}; p.ui.document=nil; store.projects={z={file="/x/z.pdf",name="z"}}; opens(p); p:download("p","Paper"); check("later PDFs: nothing", last().kind=="buttons")
@@ -260,6 +258,15 @@ check("plain: asked", last().kind=="confirm" and last().text:find("2 highlights 
 local kept={}; p.notesOf=function() return {annotations={plain(),{page=2},{drawer="x",text="t",note="n",drawer="lighten"}},remove=function(i) kept[#kept+1]=i end,save=function() end,add=function() end} end
 check("plain: nothing removed yet", #kept==0); opens(p); last().ok_callback(); check("plain: only that one removed", #kept==1 and not kept[1].note and kept[1].drawer)
 p=fresh{reply="ok"}; table.insert(p.ui.annotation.annotations,plain()); p:download("p","n"); check("plain and unsent: one question", last().kind=="buttons" and last().title:find("1 highlight without a note will be removed",1,true))
+-- A PDF from a sharing link is annotated as any other book
+p=fresh{reply="ok"}; store.account=nil; store.links={p={token="t",name="n"}}; local own_window=0; local dialog_={}
+p.ui.highlight={showHighlightNoteOrDialog=function() own_window=own_window+1 end,removeFromHighlightDialog=function(_,id) return function() return {text=id} end end,addToHighlightDialog=function(_,id,f) dialog_[id]=f end}
+p:addThreadOnTap(); p:addHighlightButton(); p:adaptHighlightMenu(); p.ui.highlight:showHighlightNoteOrDialog(1)
+check("link: KOReader's note window", own_window==1 and #shown==0)
+check("link: KOReader's buttons", dialog_["04_add_note"]().text=="04_add_note" and not dialog_["04_add_note"]().callback and dialog_["02_highlight"]().show_in_highlight_dialog_func() and not dialog_["02_overleaf_suggest"](p.ui.highlight).show_in_highlight_dialog_func())
+table.insert(p.ui.annotation.annotations,plain()); p.readerSession=function() return {state={},compile=function() return {pdf_url="u",build="b"} end,download=function() return true end},"guest" end
+p:download("p","n"); check("link: told about the places", last().kind=="confirm" and last().text:find("Your 2 highlights stay at their places",1,true))
+opens(p); local all=#p.ui.annotation.annotations; last().ok_callback(); check("link: an update keeps all", #p.ui.annotation.annotations==all and all==2)
 -- Add comment: a highlight only once there is text
 p=fresh(); local made=0; local fake={ onClose=function() end, saveHighlight=function() made=made+1; p.ui.annotation.annotations[2]={text="w"}; return 2 end }
 local function press(label,typed) p:addNote(fake,"Add comment"); local d=last(); d.typed=typed; for _,b in ipairs(d.buttons[1]) do if b.text==label then b.callback() end end end
@@ -467,9 +474,9 @@ check("word: scanned page", press("lookupDictWord",nil,nil,"")=="dictionary1")
 -- The dictionary window's own row of buttons
 q=fresh(); local specs={}; q.ui.dictionary={addToDictButtons=function(_,x) specs[#specs+1]=x end}; q:addDictionaryButtons()
 local hl2={selected_text={text="word"}}; local pop={highlight=hl2,save_highlight=true,onClose=function(x,keep) x.closed=keep end}; local noted
-q.addNote=function(_,h2,t) noted=h2==hl2 and t end
+q.addNote=function(_,h2) noted=h2==hl2 end
 check("dictionary: buttons", #specs==2 and specs[1].text_func()=="Add comment" and specs[2].text_func()=="Suggest edit" and specs[1].show_func(pop) and not specs[1].show_func({is_wiki=true,highlight=hl2}) and not specs[1].show_func({}))
-specs[1].callback(pop); check("dictionary: comments on the word", noted=="Add comment" and pop.closed==true and pop.save_highlight==false)
+specs[1].callback(pop); check("dictionary: comments on the word", noted and pop.closed==true and pop.save_highlight==false)
 q.ui.document.file="/x/book.pdf"; check("dictionary: other documents", not specs[1].show_func(pop))
 q.ui.dictionary={}; q:addDictionaryButtons(); check("dictionary: older KOReader", true)
 -- Updates
@@ -502,12 +509,6 @@ p=fresh(); online=false; pcall(p.suggestEdit, p, {}, "word"); online=true
 check("suggest edit says no wifi", last().kind=="input" and last().description:find("Wi-Fi is off",1,true))
 p=fresh{reply="offline"}; pcall(p.suggestEdit, p, {}, "word")
 check("suggest edit gives other reason", last().kind=="input" and last().description:find("no channel",1,true))
-local dir=os.tmpname(); os.remove(dir); os.execute("mkdir "..dir)
-p=fresh(); store.projects.p.file=dir.."/a.pdf"; p.ui.document.file=dir.."/a.pdf"; p:exportNotes("p")
-check("export says login ended", last().kind=="share" and last().text:find("login has ended",1,true))
-online=false; p:exportNotes("p"); online=true
-check("export says no wifi", last().kind=="share" and last().text:find("Wi-Fi is off",1,true))
-os.remove(dir.."/n - notes.txt"); os.remove(dir)
 -- Offline, the project list says so
 p=fresh(); store.listing={{id="p",name="n",updated="old"}}; online=false; p:showProjects(); online=true
 check("offline list says so", last().kind=="menu" and last().text:find("(offline)",1,true))

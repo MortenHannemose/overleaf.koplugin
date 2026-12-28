@@ -91,8 +91,6 @@ local ACTIONS = {
         run = function(self, project_id) self:showComments(project_id) end },
     { name = "overleaf_get_comments", event = "OverleafGetComments", title = _("Import Overleaf comments to PDF"),
         run = function(self, project_id) self:getComments(project_id) end },
-    { name = "overleaf_export_notes", event = "OverleafExportNotes", title = _("Export notes on Overleaf PDF"),
-        run = function(self, project_id) self:exportNotes(project_id) end },
 }
 
 function Overleaf:onDispatcherRegisterActions()
@@ -188,6 +186,13 @@ function Overleaf:currentProject()
     return self:projectForFile(file)
 end
 
+--- The same, if the project takes comments. In other PDFs, such as those from
+-- a sharing link, highlights and notes are KOReader's own.
+function Overleaf:commentProject()
+    local project_id = self:currentProject()
+    return project_id and self:canComment(project_id) and project_id or nil
+end
+
 --- KOReader does not tell when a file is moved or renamed, but its settings
 -- for the file move along. So the project is noted there too.
 function Overleaf:recognizeMovedFile()
@@ -278,15 +283,6 @@ function Overleaf:menuItems()
                 },
             })
         end
-    end
-    if project_id and not self:canComment(project_id) then
-        local count = #self:allNotes()
-        table.insert(items, {
-            text = count > 0 and T(N_("Export 1 note", "Export %1 notes", count), count) or _("Export notes"),
-            help_text = _("Makes a list of your notes that you can open on your phone or computer, to send to the authors."),
-            enabled = count > 0,
-            callback = function() self:exportNotes(project_id) end,
-        })
     end
     if project_id and self:isConnected() then
         table.insert(items, {
@@ -466,7 +462,7 @@ function Overleaf:connectMenuItems()
             callback = function()
                 notify(_([[Your account: send notes as comments and suggested edits, in all your projects. You need a computer to connect it.
 
-Sharing link: read one project. Your notes cannot be sent, but you can export them.
+Sharing link: read one project. Your notes stay on this device, as in other books.
 
 You can use both.
 

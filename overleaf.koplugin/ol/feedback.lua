@@ -192,14 +192,6 @@ local function placement(match)
     return match.line_only and "line" or (match.exact and not match.ambiguous and "exact" or "approximate")
 end
 
---- Where a passage is in the source, without changing anything.
--- @return { file = path, line = 1-based, placement = "exact"|"approximate"|"line" } or nil + message
-function Feedback:where(selection, hint, context)
-    local doc, joined, match = self:locate(selection, hint, context)
-    if not doc then return nil, joined end
-    return { file = doc.path, line = Anchor.lineOf(joined.text, match.first), placement = placement(match) }
-end
-
 -- How much of the source on each side of a passage is kept to recognize it by,
 -- and how much of that has to be there still.
 local AROUND, ENOUGH = 40, 15

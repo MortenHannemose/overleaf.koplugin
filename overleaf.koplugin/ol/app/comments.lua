@@ -404,7 +404,9 @@ function Overleaf:addThreadOnTap()
             highlight[name] = function(this, index, ...)
                 local item = self.ui.annotation and self.ui.annotation.annotations[index]
                 local project_id = item and self:currentProject()
-                if project_id and item.overleaf_replacement and not item.overleaf_sent then
+                if item and not item.overleaf_sent and not self:commentProject() then
+                    return original(this, index, ...) -- KOReader's own note
+                elseif project_id and item.overleaf_replacement and not item.overleaf_sent then
                     self:editSuggestion(nil, item.text, item.overleaf_source, nil, item)
                     return true
                 elseif project_id and item.overleaf_thread then

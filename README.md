@@ -8,8 +8,7 @@ to Overleaf as comments or suggested edits.
   words in the LaTeX source, where your co-authors see it.
 - **Suggest edits:** they arrive as tracked changes, to accept or reject.
 - **Discuss:** read your co-authors' comments on the PDF, reply and resolve.
-- **Review without an account:** open a project by its sharing link, and export
-  your notes as a list.
+- **Read without an account:** open a project by its sharing link.
 
 | Comment on the PDF | Discuss | Suggest an edit |
 |---|---|---|
@@ -71,7 +70,6 @@ There are two ways. You can use either or both.
 | Read the PDF | yes | yes |
 | Send comments and suggested edits | yes, where you may comment | no |
 | See and answer co-authors' comments | yes | no |
-| Export your notes as a list | yes | yes |
 
 Choose **Overleaf → Connect → Connect from a computer or phone**. The reader
 shows an address, and a QR code for it. Open that page on a computer or phone on
@@ -135,9 +133,8 @@ gestures → Links**. This applies to all books.
 
 ## Commenting and suggesting edits
 
-- **Comment:** select text and choose **Add comment**. In projects you can
-  only read, it is **Add note**. Overleaf has no highlights without a note, so
-  the **Highlight** button is hidden in these PDFs.
+- **Comment:** select text and choose **Add comment**. Overleaf has no highlights
+  without a note, so the **Highlight** button is hidden in these PDFs.
 - **Suggest an edit:** select text, choose **Suggest edit** and change it, or
   save it empty to suggest deleting the text. With Wi-Fi on you edit the LaTeX
   source, so markup and formulas are kept; without it, the text as in the PDF.
@@ -183,19 +180,28 @@ your own sent comments and for those of others.
 
 Overleaf shows comments only to collaborators, so this needs your account.
 
-## Exporting notes
+## Projects you can only read
 
-For a project you cannot comment on, such as a paper you review through a sharing
-link, the menu has **Export notes**. It lists each note with its page, the
-highlighted text, and the LaTeX file and line. Scan the QR code to copy, download
-or email the list; it is also saved next to the PDF. For other projects you can
-export with a gesture.
+PDFs from a sharing link, or of a project you may not comment on, are like any
+other book in KOReader: highlights and notes stay on the reader. To pass yours on
+to the authors, use what KOReader has for that:
+
+- **Highlights → Write highlights into PDF**, in the menu with the document's
+  layout, puts them in the PDF file itself, which you can then copy from the
+  folder `Overleaf` and send. Turn it on before you make them.
+- **Tools → Export highlights and notes** makes a text of them.
+
+**Update PDF** replaces the file and keeps your highlights where they were on the
+page, so copy the file first if the authors need it.
+
+If you connect an account later with which you can comment on the project, notes
+you have made on its PDF count as unsent comments, and are sent as such.
 
 ## Gestures
 
 Under **Taps and gestures** in KOReader you can assign gestures to: Overleaf
 projects, Send notes to Overleaf, Update Overleaf PDF, List Overleaf comments,
-Import Overleaf comments to PDF, and Export notes on Overleaf PDF.
+and Import Overleaf comments to PDF.
 
 ## Known limitations
 
@@ -233,13 +239,13 @@ KOReader:
 - `ol/feedback.lua`: turns notes into comments and edits
 - `ol/comments.lua`: loads existing comments and finds them in the PDF
 - `ol/browser.lua`: how to copy the login cookie in each browser
-- `ol/pairing.lua`: the QR code and local web page, for connecting and for exporting notes
+- `ol/pairing.lua`: the QR code and local web page for connecting
 - `ol/notes.lua`: which highlights are notes, and which still have to be sent
 - `ol/updater.lua`: finds and installs new releases of the plugin
 - `main.lua`: menu, gestures and stored settings; adds the methods from `ol/app/`:
   - `session.lua`: the account and sharing links, and running network jobs
   - `projects.lua`: project list, compiling and downloading
-  - `notes.lua`: making, sending and exporting notes
+  - `notes.lua`: making and sending notes
   - `comments.lua`: showing comments from Overleaf
   - `update.lua`: updating the plugin
   - `widgets.lua`: small UI helpers
