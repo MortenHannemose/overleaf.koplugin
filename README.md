@@ -139,8 +139,7 @@ gestures → Links**. This applies to all books.
   save it empty to suggest deleting the text. With Wi-Fi on you edit the LaTeX
   source, so markup and formulas are kept; without it, the text as in the PDF.
 - **A single word:** in Overleaf PDFs, a long-press on a word opens this menu
-  instead of the dictionary, which is in the menu. You can turn this off in the
-  settings.
+  instead of the dictionary, which is in the menu.
 
 A line under a highlight means that its note is not on Overleaf yet. **Settings →
 Send notes** decides when notes are sent:

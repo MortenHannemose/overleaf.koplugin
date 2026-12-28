@@ -463,22 +463,13 @@ q=fresh{reply="offline"}; q:typeCredential(); dialog=last(); dialog.typed="x"; b
 q=fresh{reply="ok"}; store.account=nil; local opened; q.showProjects=function() opened=true end; q:typeCredential(); dialog=last(); dialog.typed="x"; button(dialog,"Add")(); check("connected: projects", dialog.is_closed and opened)
 q=fresh{reply="ok"}; opened=nil; q.showProjects=function() opened=true end; q:typeCredential(); last().typed="x"; button(last(),"Add")(); check("new login: stays here", not opened)
 -- A long-press on a single word
-local function press(name,setting,doc,text) local q=fresh(); store.menu_on_word=setting; if doc then q.ui.document.file=doc end
+local function press(name,doc,text) local q=fresh(); if doc then q.ui.document.file=doc end
   local did; local h={is_word_selection=true,selected_text={text=text or "word"},onShowHighlightMenu=function() did="menu" end}
   h[name]=function(_,x) did="dictionary"..tostring(x) end; q.ui.highlight=h; q:addMenuOnWord(); h[name](h,1); return did,h end
 local did,h=press("lookupDictWord"); check("word: menu in an Overleaf PDF", did=="menu" and h.is_word_selection==false)
 check("word: older KOReader", press("lookup")=="menu")
-check("word: turned off", press("lookupDictWord",false)=="dictionary1")
-check("word: other documents", press("lookupDictWord",nil,"/x/book.pdf")=="dictionary1")
-check("word: scanned page", press("lookupDictWord",nil,nil,"")=="dictionary1")
--- The dictionary window's own row of buttons
-q=fresh(); local specs={}; q.ui.dictionary={addToDictButtons=function(_,x) specs[#specs+1]=x end}; q:addDictionaryButtons()
-local hl2={selected_text={text="word"}}; local pop={highlight=hl2,save_highlight=true,onClose=function(x,keep) x.closed=keep end}; local noted
-q.addNote=function(_,h2) noted=h2==hl2 end
-check("dictionary: buttons", #specs==2 and specs[1].text_func()=="Add comment" and specs[2].text_func()=="Suggest edit" and specs[1].show_func(pop) and not specs[1].show_func({is_wiki=true,highlight=hl2}) and not specs[1].show_func({}))
-specs[1].callback(pop); check("dictionary: comments on the word", noted and pop.closed==true and pop.save_highlight==false)
-q.ui.document.file="/x/book.pdf"; check("dictionary: other documents", not specs[1].show_func(pop))
-q.ui.dictionary={}; q:addDictionaryButtons(); check("dictionary: older KOReader", true)
+check("word: other documents", press("lookupDictWord","/x/book.pdf")=="dictionary1")
+check("word: scanned page", press("lookupDictWord",nil,"")=="dictionary1")
 -- Updates
 local offered={version="9.0",tag="v9.0",notes="Faster."}
 local installed; local Up=require("ol/updater"); Up.latest=function() return offered end; Up.install=function(_,r) installed=r.tag; return installed~="v0" or nil,"broken" end

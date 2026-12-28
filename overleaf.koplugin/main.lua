@@ -57,7 +57,6 @@ function Overleaf:init()
         self:adaptHighlightMenu()
         self:addThreadOnTap()
         self:addMenuOnWord()
-        self:addDictionaryButtons()
     end
     if self.ui.view and self.ui.paging then
         self.ui.view:registerViewModule("overleaf", {
@@ -128,7 +127,6 @@ end
 -- update_explained: true once the user was told that an updated PDF starts clean
 -- line_explained: true once the user was told what the line under a note means
 -- auto_comments: true to show Overleaf comments on downloaded PDFs
--- menu_on_word: false to open the dictionary for a single word, as in other PDFs
 -- update:   { checked, version }          when a new version was last looked for, and the newest
 -- check_updates: false to look for new versions only when asked
 -- download_dir: where new PDFs are saved, if not the default
@@ -365,14 +363,6 @@ function Overleaf:settingsMenuItems()
             checked_func = function() return self:read("auto_comments") == true end,
             callback = function()
                 self:save("auto_comments", self:read("auto_comments") ~= true)
-            end,
-        },
-        {
-            text = _("Show highlight menu for single words"),
-            help_text = _("Lets you comment on a single word in Overleaf PDFs. The dictionary is still in the menu that opens."),
-            checked_func = function() return self:read("menu_on_word") ~= false end,
-            callback = function()
-                self:save("menu_on_word", self:read("menu_on_word") == false)
             end,
         },
         {

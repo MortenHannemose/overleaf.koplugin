@@ -420,7 +420,7 @@ function Overleaf:addMenuOnWord()
             highlight[name] = function(this, ...)
                 local text = this.selected_text and this.selected_text.text
                 -- Without text (a scanned page) KOReader has to read the word first.
-                if self:read("menu_on_word") == false or not text or text == "" or not self:commentProject() then
+                if not text or text == "" or not self:commentProject() then
                     return original(this, ...)
                 end
                 this.is_word_selection = false
@@ -429,36 +429,6 @@ function Overleaf:addMenuOnWord()
             return
         end
     end
-end
-
---- Offers the same in the dictionary window, which a long-press on a single
--- word shows with that turned off. Older versions of KOReader have no
--- addToDictButtons(); there the window has only its own buttons.
-function Overleaf:addDictionaryButtons()
-    local dictionary = self.ui.dictionary
-    if not dictionary or not dictionary.addToDictButtons then return end
-    local function add(id, text, action)
-        dictionary:addToDictButtons({
-            id = id,
-            text_func = text,
-            conditional = true, -- not in KOReader's settings for these buttons
-            row_group = "overleaf",
-            show_func = function(popup)
-                return not popup.is_wiki and popup.highlight ~= nil and popup.highlight.selected_text ~= nil
-                    and self:commentProject() ~= nil
-            end,
-            callback = function(popup)
-                local highlight = popup.highlight
-                popup.save_highlight = false -- the note makes its own
-                popup:onClose(true) -- true: keep the word selected
-                action(highlight)
-            end,
-        })
-    end
-    add("overleaf_1_note", function() return _("Add comment") end, function(highlight) self:addNote(highlight) end)
-    add("overleaf_2_suggest", function() return _("Suggest edit") end, function(highlight)
-        self:suggestEdit(highlight, util.cleanupSelectedText(highlight.selected_text.text))
-    end)
 end
 
 --- Asks for the replacement of a highlighted passage. With Wi-Fi on, the
