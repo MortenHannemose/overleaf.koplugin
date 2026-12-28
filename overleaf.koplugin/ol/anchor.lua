@@ -411,6 +411,11 @@ function sourceTokens(source, macros)
                     local stop = source:find("\\end{" .. environment .. "}", after, true)
                     if stop then groups[#groups + 1] = { from = #list + 1, stop = stop - 1 } end
                     i = skipArguments(after)
+                elseif name == "begin" and MATH_ENVIRONMENTS[source:match("^{([^}]*)}", after) or ""] then
+                    local environment = source:match("^{([^}]*)}", after)
+                    local _, stop = source:find("\\end{" .. environment .. "}", after, true)
+                    add{ wild = "math", first = i, last = stop or after }
+                    glued = false
                 elseif HIDDEN[name] then
                     -- \newcommand\name{...}: the name comes first.
                     i = skipArguments(source:match("^\\%a+()", after) or after)
@@ -423,11 +428,6 @@ function sourceTokens(source, macros)
                     else
                         i = after
                     end
-                    glued = false
-                elseif name == "begin" and MATH_ENVIRONMENTS[source:match("^{([^}]*)}", after) or ""] then
-                    local environment = source:match("^{([^}]*)}", after)
-                    local _, stop = source:find("\\end{" .. environment .. "}", after, true)
-                    add{ wild = "math", first = i, last = stop or after }
                     glued = false
                 elseif source:find("^{}", after) then
                     addMacro(name, i, after + 1) -- \name{}

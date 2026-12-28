@@ -90,6 +90,15 @@ local function span(m) return m and src:sub(m.first, m.last) end
 
 local m = Anchor.find(src, "problem of anchoring. The method is simple and")
 eq("exact across newline", span(m), "problem of anchoring. The method is\nsimple and"); eq("exact flag", m.exact, true)
+do -- a displayed formula is one piece, whichever part of it is selected
+    local display = "The preference is\n\\begin{equation}\np = \\frac{n_\\text{round}}{n_\\text{star}},\n\\end{equation}\nwhich is low when the bees do not care."
+    for _, selected in ipairs{ "p = nround nstar ,", "nround" } do
+        local f = Anchor.find(display, selected, 3, { before = "The preference is", after = "(1) which is low when the bees" })
+        eq("whole formula: " .. selected, f and display:sub(f.first, f.last):match("^\\begin{equation}.*\\end{equation}$") ~= nil, true)
+    end
+    local f = Anchor.find(display, "preference is p = nround nstar , which is low", 3)
+    eq("words and formula", f and display:sub(f.first, f.last):match("^preference.*low$") ~= nil, true)
+end
 m = Anchor.find(src, "simple and very effective in practice")
 eq("fuzzy through \\emph", span(m), "simple and \\emph{very} effective in practice"); eq("fuzzy flag", m.exact, false)
 m = Anchor.find(src, "the eﬃcient workﬂow useful")
