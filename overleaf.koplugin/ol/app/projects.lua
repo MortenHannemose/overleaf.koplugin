@@ -5,6 +5,7 @@ downloading PDFs.
 
 local ButtonDialog = require("ui/widget/buttondialog")
 local ConfirmBox = require("ui/widget/confirmbox")
+local DocCache = require("document/doccache")
 local DocSettings = require("docsettings")
 local InfoMessage = require("ui/widget/infomessage")
 local NetworkMgr = require("ui/network/manager")
@@ -401,10 +402,16 @@ local function downloadProgress(size, progress)
     end
 end
 
+--- To be called when a file has got new contents. KOReader keeps the words of
+-- a page by the file's name only: selecting text would pick the words of the
+-- old PDF until it restarts.
+local function forgetWords() DocCache:clear() end
+
 --- The project's open comments with their places in a new PDF.
 -- @return list, or nil when that failed or was stopped
 function Overleaf:commentsFor(session, project_id, file, compiled)
     local comments = self:fetchComments(session, project_id)
+    forgetWords() -- the PDF before this one had the same temporary name
     local document = comments and require("document/documentregistry"):openDocument(file)
     if not document then return nil end
     local done = self:locateComments(session, project_id, comments, document, compiled)
@@ -539,6 +546,7 @@ function Overleaf:replacePdf(temp, file, comments, by_contents)
         temp = unseen
     end
     os.rename(temp, file)
+    forgetWords()
     if comments then self:placeComments(self:notesOf(file, true), comments) end
     if fresh then
         local data = util.tableDeepCopy(DocSettings:open(file).data)

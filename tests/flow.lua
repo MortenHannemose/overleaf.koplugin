@@ -24,7 +24,9 @@ local ui = { show=function(_,w) shown[#shown+1]=w end, nextTick=function(_,f) f(
   close=function(_,w) w.is_closed=true; if w.onCloseWidget then w:onCloseWidget() end if w.dismiss_callback then w.dismiss_callback() end end, setDirty=function() end, forceRePaint=function() end }
 local store
 local registered = {}
+local file_log = {} -- what was renamed, and when KOReader's cache was cleared
 local mods = {
+ ["document/doccache"]={ clear=function() file_log[#file_log+1]="clear" end },
  dispatcher={ registerAction=function(_,name,o) registered[name]=o end },
  gettext=gettext, ["ui/uimanager"]=ui, ["ui/widget/confirmbox"]=widget("confirm"), ["ui/widget/infomessage"]=widget("info"),  ["ui/widget/buttondialog"]=widget("buttons"),
  ["ui/network/manager"]={ isOnline=function() return online end, isConnected=function() return online end, runWhenOnline=function(_,f) f() end },
@@ -376,14 +378,16 @@ local function update(auto, load)
   local placed,real,rename,original={},q.notesOf,os.rename,mods["ol/comments"].load
   q.notesOf=function(s,f,closed) if closed then return {annotations=placed,add=function(i) placed[#placed+1]=i end,remove=function() end,save=function() end} end return real(s,f) end
   new_pdf={getPageCount=function() return 1 end,close=function() end}; mods["ol/comments"].load=load
-  os.rename=function() return true end; q.ui.reloadDocument=function(_,swap) swap() end
+  file_log={}; os.rename=function() file_log[#file_log+1]="rename" return true end; q.ui.reloadDocument=function(_,swap) swap() end
   reader.instance={overleaf=q}; q:download("p","n",{asked=true}); os.rename=rename; mods["ol/comments"].load=original
   return placed end
 local placed=update(nil)
 check("clean: only the unsent note stays", #placed==0 and #notes==1 and notes[1].note=="unsent" and last().text:find("not on this new PDF",1,true))
+check("the old PDF's words are forgotten", table.concat(file_log," ")=="rename clear")
 check("and is explained once", store.update_explained==true and last().timeout==nil)
 placed=update(true,function() return {{thread_id="t2",doc_id="d",page=1,quoted="b",thread={messages={{content='[On: "b"]\nmine',user=person("e")},{content="ok",user=person("ann")}}}},
   {thread_id="t4",doc_id="d",page=1,quoted="d",thread={messages={{content="new",user=person("ann")}}}},{thread_id="t5",quoted="gone",thread={messages={{content="x"}}}}} end)
+check("forgotten before comments are placed too", table.concat(file_log," ")=="clear rename clear")
 check("all from Overleaf", #notes==1 and #placed==2 and placed[1].note=="mine" and not placed[1].overleaf_imported and #placed[1].overleaf_messages==2 and placed[2].note=="ann: new" and placed[2].overleaf_imported)
 q.ui.annotation.annotations=placed; check("nothing fetched is sent back", #q:pendingNotes()==0)
 placed[1].note="changed"; check("own fetched comment can be edited", #q:pendingNotes()==1)
