@@ -506,25 +506,29 @@ end
 -- @param on_resolved optional function(comment)
 function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resolved)
     local thread = comment.thread
-    local lines = { comment.quoted == "" and _("The text this comment is on has been deleted on Overleaf.")
-        or "“" .. comment.quoted .. "”", "" }
+    local parts = {}
     for _i, message in ipairs(thread.messages) do
-        table.insert(lines, self:authorName(message) .. " · " .. when((message.timestamp or 0) / 1000))
-        table.insert(lines, message.content)
-        table.insert(lines, "")
+        table.insert(parts, Widgets.section("<b>" .. Widgets.html(self:authorName(message)) .. "</b> · "
+            .. Widgets.html(when((message.timestamp or 0) / 1000)), Widgets.html(message.content)))
+    end
+    local function remark(text)
+        table.insert(parts, Widgets.section(Widgets.html(text), ""))
     end
 
+    if comment.quoted == "" then
+        remark(_("The text this comment is on has been deleted on Overleaf."))
+    end
     if comment.approximate then
-        table.insert(lines, _("These words were not found in this PDF. The highlight is about where they belong."))
+        remark(_("These words were not found in this PDF. The highlight is about where they belong."))
     end
     if comment.not_found then
-        table.insert(lines, _("These words were not found in your PDF. They may have been changed or deleted, or be newer than your PDF."))
+        remark(_("These words were not found in your PDF. They may have been changed or deleted, or be newer than your PDF."))
     end
     if comment.rough then
-        table.insert(lines, _("Your passage could not be placed exactly in the LaTeX source, so on Overleaf this is attached to the closest match or the whole line."))
+        remark(_("Your passage could not be placed exactly in the LaTeX source, so on Overleaf this is attached to the closest match or the whole line."))
     end
     if comment.resolved then
-        table.insert(lines, _("This comment was resolved on Overleaf."))
+        remark(_("This comment was resolved on Overleaf."))
     end
 
     local viewer
@@ -634,8 +638,8 @@ function Overleaf:showThread(project_id, comment, can_write, list_menu, on_resol
     end
     table.insert(row, { text = _("Close"), callback = function() UIManager:close(viewer) end })
 
-    viewer = Widgets.textWindow(comment.page and T(_("Comment · p. %1"), comment.page) or _("Comment"),
-        table.concat(lines, "\n"), { row })
+    viewer = Widgets.textWindow(comment.quoted == "" and _("Comment") or "“" .. Widgets.shorten(comment.quoted, 100) .. "”",
+        parts, { row })
     comment.viewer = viewer
     local on_close_widget = viewer.onCloseWidget
     viewer.onCloseWidget = function(...)

@@ -8,7 +8,9 @@ local InputDialog = require("ui/widget/inputdialog")
 local Menu = require("ui/widget/menu")
 local TextViewer = require("ui/widget/textviewer")
 local UIManager = require("ui/uimanager")
+local Size = require("ui/size")
 local Screen = require("device").screen
+local util = require("util")
 local T = require("ffi/util").template
 local _ = require("gettext")
 
@@ -61,6 +63,14 @@ function Widgets.when(time, now)
     return day
 end
 
+--- The start of a text, on one line.
+function Widgets.shorten(text, length)
+    text = text:gsub("%s+", " ")
+    if #text <= length then return text end
+    -- Without cutting a character in half.
+    return text:sub(1, length):gsub("[\192-\255][\128-\191]*$", "") .. "…"
+end
+
 --- Lines naming some notes by the start of their passage.
 -- @param notes list of { text = , reason = optional }
 function Widgets.nameNotes(notes)
@@ -70,12 +80,7 @@ function Widgets.nameNotes(notes)
             table.insert(lines, T(_("• and %1 more"), #notes - 5))
             break
         end
-        local text = (note.text or ""):gsub("%s+", " ")
-        if #text > 40 then
-            -- Without cutting a character in half.
-            text = text:sub(1, 40):gsub("[\192-\255][\128-\191]*$", "") .. "…"
-        end
-        table.insert(lines, "• “" .. text .. "”" .. (note.reason and ": " .. note.reason or ""))
+        table.insert(lines, "• “" .. Widgets.shorten(note.text or "", 40) .. "”" .. (note.reason and ": " .. note.reason or ""))
     end
     return table.concat(lines, "\n")
 end
@@ -87,19 +92,37 @@ function Widgets.commentHeight(text)
     return 4 * math.floor(1.3 * InputDialog.input_face.size + 0.5) -- as TextBoxWidget
 end
 
---- A window with a text, as high as the text needs. KOReader's own fills the
--- screen unless it is given a height, so this one is made twice.
+--- Text as HTML.
+function Widgets.html(text)
+    return (util.htmlEscape(text or ""):gsub("\n", "<br/>"))
+end
+
+--- A part of a window's HTML, with a line above it.
+-- @param heading HTML, or nil
+function Widgets.section(heading, body)
+    return "<div style='border-top: 1px solid #888; padding: 0.4em 0; margin: 0'>"
+        .. (heading and "<div style='font-style: italic; font-size: 0.85em'>" .. heading .. "</div>" or "")
+        .. "<div>" .. body .. "</div></div>"
+end
+
+--- A window with formatted text, as high as that needs. KOReader's own fills
+-- the screen unless it is given a height, so this one is made twice.
+-- @param html list of sections; the first gets no line, it is under the title
 -- @param buttons list of rows
 -- @return the window, not shown yet
-function Widgets.textWindow(title, text, buttons)
+function Widgets.textWindow(title, html, buttons)
+    local text = table.concat(html):gsub("border%-top: 1px solid #888; ", "", 1)
     local function make(height)
-        return TextViewer:new{ title = title, text = text, buttons_table = buttons, height = height }
+        return TextViewer:new{ title = title, title_multilines = true, show_menu = false,
+            text = text, text_format = "html", buttons_table = buttons, height = height }
     end
     local window = make()
-    local box = window.box_widget
-    local spare = box and box:getVisLineCount() - box:getAllLineCount() or 0
-    if spare <= 0 then return window end
-    local height = window.height - spare * box:getLineHeight()
+    local content = window.scroll_widget
+    local needed = content and content:getSinglePageHeight() -- nil when it has to scroll
+    if not needed then return window end
+    -- A little more than needed, or the last line goes to a second page.
+    local height = window.height - content.height + needed + Size.padding.large
+    if height >= window.height then return window end
     window:free()
     return make(height)
 end

@@ -53,7 +53,7 @@ local mods = {
  ["ol/pairing"]={ share=function(_,_t,_text,_f,remark) shown[#shown+1]={kind="share",text=remark} return true end },
  ["apps/filemanager/filemanagerutil"]={ abbreviate=function(x) return x end },
  ["libs/libkoreader-lfs"]={ attributes=function(f) return not missing[f] and "file" or nil end },
- util={ getSafeFilename=function(x) return x end, cleanupSelectedText=function(x) return x end, arrayContains=function(t,x) for _,v in ipairs(t) do if v==x then return true end end end },
+ util={ htmlEscape=function(x) return (x:gsub("[&<>]",{["&"]="&amp;",["<"]="&lt;",[">"]="&gt;"})) end, getSafeFilename=function(x) return x end, cleanupSelectedText=function(x) return x end, arrayContains=function(t,x) for _,v in ipairs(t) do if v==x then return true end end end },
  ["ol/client"]={ new=function(_,state)
    local s={state=state,changed=false}
    function s:whoAmI()
@@ -340,7 +340,9 @@ q.ui.highlight={showHighlightNoteOrDialog=function() error("normal window") end}
 q.ui.highlight:showHighlightNoteOrDialog(1); dialog=last(); check("tap reopens it", dialog.kind=="input" and dialog.input=="new")
 dialog.typed="newer"; button(dialog,"Save")(); check("changed", notes[1].overleaf_replacement=="newer" and notes[1].note=="Suggested edit: newer")
 q:sendNotes("p"); check("suggestion sent", sent_edit[1]=="newer" and sent_edit[2]==nil and #q:pendingNotes()==0)
-notes[1]={drawer="x",text="old",page=1,overleaf_replacement="",note="Suggested edit: delete this",overleaf_sent=1}; q.ui.highlight:showHighlightNoteOrDialog(1); check("sent edit can be read", last().kind=="viewer" and last().text:find("delete this",1,true) and #last().buttons_table[1]==1)
+notes[1]={drawer="x",text="old",page=1,overleaf_replacement="",note="Suggested edit: delete this",overleaf_sent=1}; q.ui.highlight:showHighlightNoteOrDialog(1); check("sent edit can be read", last().kind=="viewer" and last().text:find("line-through'>old<",1,true) and #last().buttons_table[1]==1)
+check("sent deletion: nothing suggested", not last().text:find("Suggested<",1,true))
+notes[1].overleaf_replacement="old <b>"; q:showSentSuggestion(notes[1]); check("sent edit: old and new apart", last().text:find("Original<.*>old<.*Suggested<.*>old &lt;b&gt;<") and not last().text:find("underline"))
 q:editSuggestion(hl,"old"); last().typed=""; button(last(),"Save")(); check("deletion", notes[1].overleaf_replacement=="" and notes[1].note=="Suggested edit: delete this")
 -- An unsent note: changed or deleted in the same dialog
 p=fresh(); local mine=p.ui.annotation.annotations[1]; p.ui.highlight={}; p:editNote(mine); last().typed="n2"; button(last(),"Save")(); check("unsent note changed", mine.note=="n2")
@@ -517,8 +519,16 @@ p=fresh(); local boxes={{x=0,y=0,w=1,h=1}}
 p.ui.document.getTextBoxes=function() return {{{word="w",x0=0,y0=0,x1=1,y1=1},{word="next",x0=2,y0=0,x1=3,y1=1}}} end
 local contextFor=p:contextFinder("/x/a.pdf","b2")
 check("words around a note", contextFor({page=1,pboxes=boxes})~=nil); check("none for an older PDF", contextFor({page=1,pboxes=boxes,overleaf_build="b1"})==nil)
--- Why the text is not the source, as a sentence
-p=fresh{reply="ok"}; local open=mods["ol/feedback"].open; mods["ol/feedback"].NOT_FOUND="nf"
-mods["ol/feedback"].open=function() return {close=function() end,source=function() return nil,"nf" end} end
-p:suggestEdit({selected_text={}},"word"); check("not found, as a sentence", last().description:find("because this passage was not found there.",1,true)); mods["ol/feedback"].open=open
+-- Nothing to edit: says so, instead of an editing window
+p=fresh{reply="ok"}; local FB=mods["ol/feedback"]; local open=FB.open; FB.NOT_FOUND,FB.UNCLEAR,FB.NO_WORDS="nf","uc","nw"
+local why; FB.open=function() return {close=function() end,source=function() return nil,why end} end
+local closed=0; local hl={selected_text={},onClose=function() closed=closed+1 end}
+why="nf"; p:suggestEdit(hl,"word"); check("not in the source", last().kind=="info" and last().text:find("not in the project's LaTeX files",1,true) and closed==1)
+why="uc"; p:suggestEdit(hl,"word"); check("unclear which words", last().kind=="confirm" and last().text:find("more than once",1,true) and last().ok_text=="Add comment")
+last().ok_callback(); check("a comment instead", last().kind=="input" and last().title=="Add comment" and closed==1)
+why="nw"; p:suggestEdit(hl,"word"); check("only its line is known", last().kind=="confirm" and last().text:find("nothing to edit",1,true)); last().cancel_callback(); check("or not", closed==2)
+FB.open=open
+-- What people write is not taken for HTML
+p:showThread("p",{quoted="a passage",thread_id="t",thread={messages={{user={first_name="A <b>"},content="x < y & z\nnew line",timestamp=1000}}}},true)
+check("text is escaped", last().text:find("x &lt; y &amp; z<br/>new line",1,true) and last().text:find("A &lt;b&gt;",1,true) and last().title=="“a passage”")
 print(n.." checks, "..fails.." failed"); os.exit(fails==0 and 0 or 1)

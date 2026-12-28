@@ -16,6 +16,7 @@ local Feedback = {}
 Feedback.__index = Feedback
 
 Feedback.NOT_FOUND = "could not find this passage in the LaTeX source"
+Feedback.NO_WORDS = "only the line of this passage is known"
 Feedback.UNCLEAR = "the same words are there more than once"
 
 --- @param session a logged-in Session, or any session when `read_only`
@@ -223,7 +224,7 @@ function Feedback:source(selection, hint, context)
     local doc, joined, match = self:locate(selection, hint, context)
     if not doc then return nil, joined end
     if match.line_only then
-        return nil, Feedback.NOT_FOUND
+        return nil, Feedback.NO_WORDS
     elseif match.ambiguous then
         return nil, Feedback.UNCLEAR
     end

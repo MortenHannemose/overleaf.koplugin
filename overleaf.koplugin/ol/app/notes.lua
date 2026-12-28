@@ -576,9 +576,13 @@ function Overleaf:suggestEdit(highlight, selected)
                 self:hintFinder(session, project_id, record)(highlight.selected_text), contextFor(highlight.selected_text))
             closePdf()
             feedback:close()
-            reason = reason == Feedback.NOT_FOUND and _("this passage was not found there")
-                or reason == Feedback.UNCLEAR and _("the same words are there more than once")
-                or reason and (Widgets.reason(reason))
+            if reason == Feedback.NOT_FOUND or reason == Feedback.NO_WORDS or reason == Feedback.UNCLEAR then
+                self:keepSession(session, "account")
+                Trapper:clear()
+                UIManager:nextTick(function() self:cannotSuggest(highlight, reason) end)
+                return
+            end
+            reason = reason and (Widgets.reason(reason))
         else
             reason = self:failureReason(session, "account", err)
         end
@@ -586,6 +590,25 @@ function Overleaf:suggestEdit(highlight, selected)
         Trapper:clear()
         UIManager:nextTick(function() self:editSuggestion(highlight, selected, source, reason) end)
     end)
+end
+
+--- Says why there is nothing to edit for the selected text. A suggestion could
+-- only become a comment then, so offers that, if there is a place for one.
+function Overleaf:cannotSuggest(highlight, reason)
+    if reason == Feedback.NOT_FOUND then
+        highlight:onClose()
+        notify(_("This text is not in the project's LaTeX files, so it cannot be edited or commented on. LaTeX makes some text by itself, such as the reference list and the table of contents."))
+        return
+    end
+    UIManager:show(ConfirmBox:new{
+        text = (reason == Feedback.UNCLEAR
+            and _("These words are in the LaTeX source more than once, and it is not clear which ones you selected. To suggest an edit, select a few more words.")
+            or _("These exact words are not in the LaTeX source, so there is nothing to edit."))
+            .. "\n\n" .. _("Add a comment instead?"),
+        ok_text = _("Add comment"),
+        ok_callback = function() self:addNote(highlight, _("Add comment")) end,
+        cancel_callback = function() highlight:onClose() end,
+    })
 end
 
 --- @param highlight KOReader's highlight module with the text selected, or nil
@@ -642,7 +665,8 @@ function Overleaf:editSuggestion(highlight, selected, source, reason, item)
     dialog = InputDialog:new{
         title = source and _("Replace the LaTeX source with:") or _("Replace the selected text with:"),
         description = not source and reason
-            and T(_("This is the text from the PDF, not the LaTeX source, because %1."), reason) or nil,
+            and T(_("This is the text from the PDF, not the LaTeX source, because %1."), reason)
+            or item and T(_("Original: %1"), Widgets.shorten(original, 200)) or nil,
         input = item and item.overleaf_replacement or original,
         input_hint = _("Save it empty to suggest deleting the text."),
         allow_newline = source ~= nil,
@@ -655,9 +679,20 @@ end
 --- Shows a suggested edit that was sent, which can no longer be changed here.
 function Overleaf:showSentSuggestion(item)
     local viewer
-    local lines = { "“" .. item.text .. "”", "", item.note or suggestionNote(item.overleaf_replacement), "",
-        T(_("Sent %1. You can change or withdraw it on Overleaf."), when(item.overleaf_sent)) }
-    viewer = Widgets.textWindow(_("Suggested edit"), table.concat(lines, "\n"),
+    local old = item.overleaf_source and item.overleaf_source.text or item.text
+    local new = item.overleaf_replacement
+    local offset, removed = Anchor.minimalEdit(old, new)
+    local html = Widgets.html
+    -- As on Overleaf, what goes is struck through.
+    local before = html(old:sub(1, offset))
+        .. (removed ~= "" and "<span style='text-decoration: line-through'>" .. html(removed) .. "</span>" or "")
+        .. html(old:sub(offset + #removed + 1))
+    local parts = { Widgets.section(html(_("Original")), before) }
+    if new ~= "" then table.insert(parts, Widgets.section(html(_("Suggested")), html(new))) end
+    local own = ownNote(item)
+    if own and own ~= "" then table.insert(parts, Widgets.section(nil, html(own))) end
+    table.insert(parts, Widgets.section(html(T(_("Sent %1. You can change or withdraw it on Overleaf."), when(item.overleaf_sent))), ""))
+    viewer = Widgets.textWindow(_("Suggested edit"), parts,
         { { { text = _("Close"), callback = function() UIManager:close(viewer) end } } })
     UIManager:show(viewer)
 end
