@@ -122,8 +122,7 @@ end
 --             once Overleaf has discarded the PDF's own (see hintFinder())
 -- listing:  { { id, name, updated } ... } last project list seen, for offline use
 -- prompt:   { project_id, file, closed }  unsent notes left when a PDF was closed
--- sending:  "auto", "ask" or "manual", see sending(); it replaces auto_send
---             and ask_on_close of version 0.1.1
+-- sending:  "auto", "ask" or "manual", see sending()
 -- update_explained: true once the user was told that an updated PDF starts clean
 -- line_explained: true once the user was told what the line under a note means
 -- auto_comments: true to show Overleaf comments on downloaded PDFs
@@ -141,8 +140,7 @@ end
 --   overleaf_messages     that thread's messages when last seen
 --   overleaf_resolved     true when the thread was found to be resolved
 --   overleaf_sent_note    note text last put on Overleaf, for comments; when
---                         the note is changed, the comment is edited to match.
---                         "" when unknown (comments sent by older versions)
+--                         the note is changed, the comment is edited to match
 --   overleaf_replacement  text of a suggested edit
 --   overleaf_source       { file, line, text }: the LaTeX source the suggested
 --                         edit replaces, when it was made on the source

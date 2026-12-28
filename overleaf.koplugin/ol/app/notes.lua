@@ -215,16 +215,20 @@ function Overleaf:hintFinder(session, project_id, record)
                 recompiled = true
                 compiled = session:compile(project_id, record.main_file)
                 discarded = false
-                -- Keep using it until the next download, so later notes do
-                -- not each wait for a compile.
-                local projects = self:read("projects") or {}
-                if compiled and projects[project_id] then
-                    projects[project_id].sync = { build = compiled.build, clsi_server = compiled.clsi_server }
-                    self:save("projects", projects)
-                end
+                self:keepCompile(project_id, compiled)
             end
             return compiled and session:pdfToSource(project_id, page, h, v, compiled) or nil
         end }
+    end
+end
+
+--- Uses a new compile for the places of notes until the next download, so
+-- that later notes do not each wait for one.
+function Overleaf:keepCompile(project_id, compiled)
+    local projects = self:read("projects") or {}
+    if compiled and projects[project_id] then
+        projects[project_id].sync = { build = compiled.build, clsi_server = compiled.clsi_server }
+        self:save("projects", projects)
     end
 end
 
@@ -238,11 +242,7 @@ function Overleaf:compileApart(project_id, main_file)
         -- Once for each time the PDF is opened: if that does not give the
         -- places, compiling again would not either.
         self.compiled_apart = true
-        local projects = self:read("projects") or {}
-        if compiled and projects[project_id] then
-            projects[project_id].sync = { build = compiled.build, clsi_server = compiled.clsi_server }
-            self:save("projects", projects)
-        end
+        self:keepCompile(project_id, compiled)
         self:autoSend()
     end, false, 300)
 end
@@ -322,23 +322,35 @@ local function closeHighlightMenu(highlight)
     end
 end
 
---- Asks for the text of a note.
--- @param on_done function(text), with nil when cancelled or left empty
--- @param on_delete optional function(), adds a button for it
-function Overleaf:askForNote(title, text, on_done, on_delete)
+--- Asks for the text of a comment. The dialog stays until close() is called,
+-- so the text is not lost when it cannot be sent.
+-- @param on_text function(text, close), for a text that is new
+-- @param opts optional { ok_text = , on_cancel = function() when there is no
+--   new text, on_delete = function() adds a button for that }
+function Overleaf:askForComment(title, text, on_text, opts)
+    opts = opts or {}
     local dialog
-    local function done(note)
-        UIManager:close(dialog)
-        on_done(note and note:match("%S") and note or nil)
+    local function close() UIManager:close(dialog) end
+    local function cancel()
+        close()
+        if opts.on_cancel then opts.on_cancel() end
     end
     local row = {
-        { text = _("Cancel"), id = "close", callback = function() done() end },
-        { text = _("Save"), is_enter_default = true, callback = function() done(dialog:getInputText()) end },
+        { text = _("Cancel"), id = "close", callback = cancel },
+        {
+            text = opts.ok_text or _("Save"),
+            callback = function()
+                local new = dialog:getInputText()
+                if not new:match("%S") or new == text then return cancel() end
+                dialog:onCloseKeyboard()
+                on_text(new, close)
+            end,
+        },
     }
-    if on_delete then
+    if opts.on_delete then
         table.insert(row, 2, deleteButton(_("Delete this comment?"), function()
-            UIManager:close(dialog)
-            on_delete()
+            close()
+            opts.on_delete()
         end))
     end
     dialog = InputDialog:new{
@@ -350,6 +362,14 @@ function Overleaf:askForNote(title, text, on_done, on_delete)
     }
     UIManager:show(dialog)
     dialog:onShowKeyboard()
+end
+
+--- Takes a note or suggested edit off the PDF, before it is sent.
+function Overleaf:deleteNote(item)
+    self:finishBackground() -- it may be on its way
+    self:notesOf(self.ui.document.file).remove(item)
+    UIManager:setDirty(self.ui.dialog, "ui")
+    self:onNoteDeleted(item) -- if it was sent while the dialog was open
 end
 
 local function notInSource()
@@ -366,7 +386,7 @@ function Overleaf:addNote(highlight)
         -- which file a place comes from: output.bbl and the like are LaTeX's.
         -- A title in the table of contents is in the source all the same.
         self:inSubprocess(function(session)
-            local record = (self:read("projects") or {})[project_id] or {}
+            local record = self:projectRecord(project_id) or {}
             local hint = self:hintFinder(session, project_id, record)(place)
             if not hint or not (hint.file or ""):match("^output%.%a+$") then return {} end
             local feedback, err = Feedback:open(session, project_id, true)
@@ -378,34 +398,29 @@ function Overleaf:addNote(highlight)
             if writing and answer and answer.missing then notInSource() end
         end)
     end
-    self:askForNote(_("Add comment"), nil, function(note)
+    self:askForComment(_("Add comment"), nil, function(note, close)
         writing = false
-        if note then
-            self:saveNote(highlight, note)
-        else
-            highlight:onClose()
-        end
-    end)
+        close()
+        self:saveNote(highlight, note)
+    end, { on_cancel = function()
+        writing = false
+        highlight:onClose()
+    end })
 end
 
 --- Changes the user's own note. One that is not on Overleaf yet can also be
 -- deleted; the others have Resolve.
 -- @param on_saved optional function(text)
 function Overleaf:editNote(item, on_saved)
-    self:askForNote(_("Edit comment"), item.note, function(note)
-        if not note or note == item.note then return end
+    self:askForComment(_("Edit comment"), item.note, function(note, close)
+        close()
         item.note = note
         local highlight = self.ui.highlight
         if highlight.writePdfAnnotation then highlight:writePdfAnnotation("content", item, note) end
         self.ui:handleEvent(Event:new("AnnotationsModified", { item }))
         UIManager:setDirty(self.ui.dialog, "ui")
         if on_saved then on_saved(note) end
-    end, not item.overleaf_sent and function()
-        self:finishBackground() -- it may be on its way
-        self:notesOf(self.ui.document.file).remove(item)
-        UIManager:setDirty(self.ui.dialog, "ui")
-        self:onNoteDeleted(item) -- if it was sent while the dialog was open
-    end or nil)
+    end, { on_delete = not item.overleaf_sent and function() self:deleteNote(item) end or nil })
 end
 
 --- On an Overleaf PDF, makes a long-press on a single word show the highlight
@@ -446,7 +461,7 @@ function Overleaf:suggestEdit(highlight, selected)
     end
     self:runOnline(function(progress)
         progress(_("Getting the LaTeX source…"))
-        local record = (self:read("projects") or {})[project_id] or {}
+        local record = self:projectRecord(project_id) or {}
         local source, reason
         local feedback, err = Feedback:open(session, project_id, true)
         if feedback then
@@ -535,10 +550,7 @@ function Overleaf:editSuggestion(highlight, selected, source, reason, item)
     if item then
         table.insert(buttons[1], 2, deleteButton(_("Delete this suggestion?"), function()
             UIManager:close(dialog)
-            self:finishBackground()
-            self:notesOf(self.ui.document.file).remove(item)
-            UIManager:setDirty(self.ui.dialog, "ui")
-            self:onNoteDeleted(item) -- if it was sent while the dialog was open
+            self:deleteNote(item)
         end))
     end
     dialog = InputDialog:new{
@@ -577,34 +589,22 @@ function Overleaf:showSentSuggestion(item)
     UIManager:show(viewer)
 end
 
---- Changes a sent comment on Overleaf to the note's new text. When it was
--- changed there too, it is not replaced before the user knows.
+--- Changes a sent comment on Overleaf to the note's new text.
 -- @param threads what Session:threads() returned
 -- @param background whether the user will not see the message
-local function editComment(session, project_id, threads, item, note, background)
+function Overleaf:sendEdit(session, project_id, threads, item, note, background)
     local thread = threads[item.overleaf_thread]
     local message = thread and thread.messages and thread.messages[1]
+    local content, err, theirs = self:changeMessage(session, project_id, item.overleaf_thread, message,
+        item.overleaf_sent_note, note)
+    if content then return { thread = item.overleaf_thread } end
     if not message then
-        -- Deleted on Overleaf: nothing to edit, so stop trying.
-        item.overleaf_sent_note = note
-        return nil, _("the comment is no longer on Overleaf")
+        item.overleaf_sent_note = note -- nothing to edit, so stop trying
+    elseif theirs and not background then
+        item.overleaf_sent_note = theirs -- sending again replaces it,
+        item.overleaf_held = note -- but only when the user does that
     end
-    local content = message.content or ""
-    local prefix, theirs = Notes.splitComment(content)
-    local known = olutil.trim(item.overleaf_sent_note)
-    if known ~= "" and olutil.trim(theirs) ~= known and olutil.trim(theirs) ~= olutil.trim(note) then
-        if not background then
-            item.overleaf_sent_note = theirs -- sending again replaces it,
-            item.overleaf_held = note -- but only when the user does that
-        end
-        return nil, T(_("it was changed on Overleaf too, to “%1”. Try again to replace that with yours"), theirs)
-    end
-    local new = prefix .. note
-    if new ~= content then
-        local ok, err = session:editMessage(project_id, item.overleaf_thread, message.id, new)
-        if not ok then return nil, err end
-    end
-    return { thread = item.overleaf_thread }
+    return nil, err
 end
 
 --- Sends a note or suggested edit for the first time. When an earlier try was
@@ -645,6 +645,142 @@ local function sendNew(feedback, item, hintFor, contextFor)
     return result, err
 end
 
+--- Opens what sending needs: the editing channel for new notes, and the list
+-- of comments for changed ones.
+-- @return feedback or false, threads -- or nil + message
+local function openForSending(session, project_id, pending)
+    local new, edited = false, false
+    for _i, item in ipairs(pending) do
+        if item.overleaf_sent then edited = true else new = true end
+    end
+    local feedback, threads, err = false, nil, nil
+    if new then
+        feedback, err = Feedback:open(session, project_id)
+        if not feedback then return nil, err end
+    end
+    if edited then
+        threads, err = session:threads(project_id)
+        if not threads then
+            if feedback then feedback:close() end
+            return nil, err
+        end
+    end
+    return feedback, threads
+end
+
+--- Notes on a highlight that it is on Overleaf now.
+local function markSent(item, result, note)
+    if result.placement then
+        item.overleaf_rough = result.placement ~= "exact" or nil -- said in its thread
+    end
+    item.overleaf_sent = os.time()
+    item.overleaf_thread = result.thread
+    item.overleaf_doc = result.doc or item.overleaf_doc
+    item.overleaf_attempt = nil
+    item.overleaf_held = nil
+    if not item.overleaf_replacement then
+        item.overleaf_sent_note = result.note or note
+    end
+end
+
+--- Sends notes one by one.
+-- @param send function(item, note) returning what was sent, or nil + message
+-- @return { total, sent = numbers; as_comment, rough, unsent = lists for
+--   nameNotes(); no_network = whether it ended early for that }
+function Overleaf:sendEach(notes, pending, send, background, progress)
+    local done = { total = #pending, sent = 0, as_comment = {}, rough = {}, unsent = {} }
+    for index, item in ipairs(pending) do
+        progress(T(_("Sending note %1 of %2…"), index, #pending))
+        -- In the background the reader can change or delete the note
+        -- meanwhile; send it as it is now, and only if it still needs it.
+        local note = item.note
+        local result, err
+        if not Notes.isPending(item) or not util.arrayContains(notes.annotations, item) then
+            done.total = done.total - 1
+        else
+            result, err = send(item, note)
+        end
+        if result then
+            done.sent = done.sent + 1
+            if result.kind == "comment" and item.overleaf_replacement then
+                table.insert(done.as_comment, { text = item.text, reason = result.reason })
+            end
+            markSent(item, result, note)
+            if result.placement and item.overleaf_rough then table.insert(done.rough, item) end
+            -- Record it at once, so an interrupted run cannot send it twice.
+            notes.save({ item })
+            if background and not util.arrayContains(notes.annotations, item) then
+                self:onNoteDeleted(item) -- while it was being sent
+            end
+        elseif err == COMPILING then
+            done.total = done.total - 1 -- sent once that is done
+            if self.compiling then self.compiling[item] = true end
+        elseif err then
+            local reason, network = Widgets.reason(err)
+            table.insert(done.unsent, { text = item.text, reason = reason })
+            if err == Feedback.NOT_FOUND then
+                item.overleaf_held = note
+            elseif not network then
+                self.not_accepted = self.not_accepted or setmetatable({}, { __mode = "k" })
+                self.not_accepted[item] = note
+            end
+            notes.save() -- what sendNew() noted
+            if network then -- the others would wait for an answer too
+                for i = index + 1, #pending do
+                    if Notes.isPending(pending[i]) then
+                        table.insert(done.unsent, { text = pending[i].text, reason = reason })
+                    end
+                end
+                done.no_network = true
+                break
+            end
+        end
+    end
+    return done
+end
+
+--- Tells how sending in the background went, briefly if it went well.
+-- @param done what sendEach() returned
+function Overleaf:reportBackgroundSend(done)
+    if done.no_network then
+        -- Without the text of the notes: people share their logs.
+        logger.info("Overleaf: notes not sent, no answer:", #done.unsent)
+        self:notSentNotice()
+        return
+    end
+    UIManager:nextTick(function()
+        if #done.unsent > 0 then
+            notify(_("Not sent; still on this device:") .. "\n" .. nameNotes(done.unsent)
+                .. "\n\n" .. _("To try again, change the note or use Send notes in the Overleaf menu."))
+        elseif done.sent > 0 then
+            Notification:notify(_("Sent to Overleaf."))
+        end
+        self:autoSend() -- notes saved while this send ran
+    end)
+end
+
+--- Tells how sending went.
+-- @param done what sendEach() returned
+-- @param retry function() sending the rest
+local function reportSend(done, retry)
+    local lines = { done.sent == done.total and T(N_("Sent 1 note to Overleaf.", "Sent %1 notes to Overleaf.", done.total), done.total)
+        or T(N_("Sent %1 of 1 note to Overleaf.", "Sent %1 of %2 notes to Overleaf.", done.total), done.sent, done.total) }
+    if #done.rough > 0 then
+        table.insert(lines, _("Could not be placed exactly in the LaTeX source, so attached to the closest match or the whole line:")
+            .. "\n" .. nameNotes(done.rough))
+    end
+    if #done.as_comment > 0 then
+        table.insert(lines, _("Sent as a comment instead of a suggested edit:")
+            .. "\n" .. nameNotes(done.as_comment))
+    end
+    if #done.unsent > 0 then
+        table.insert(lines, _("Not sent; still on this device:") .. "\n" .. nameNotes(done.unsent))
+        failed(table.concat(lines, "\n\n"), retry)
+    else
+        notify(table.concat(lines, "\n\n"))
+    end
+end
+
 --- Sends the unsent notes of a project's PDF (open or not), and edits of
 -- sent comments.
 -- @param on_done optional function(all_sent); when given and everything
@@ -657,7 +793,7 @@ function Overleaf:sendNotes(project_id, on_done, background)
             or _("Sending comments needs your Overleaf account; a sharing link is read-only. You can connect your account from the Overleaf menu."))
         return
     end
-    local record = (self:read("projects") or {})[project_id]
+    local record = self:projectRecord(project_id)
     if not record or not record.file then return end
     local notes = self:notesOf(record.file)
     local pending = background and self:notesToAutoSend() or Notes.pendingNotes(notes.annotations)
@@ -665,11 +801,7 @@ function Overleaf:sendNotes(project_id, on_done, background)
         if on_done then on_done(true) end
         return
     end
-
-    local new, edited = false, false
-    for _i, item in ipairs(pending) do
-        if item.overleaf_sent then edited = true else new = true end
-    end
+    local function retry() self:sendNotes(project_id, on_done) end
 
     if background then
         session.pause = coroutine.yield
@@ -678,137 +810,34 @@ function Overleaf:sendNotes(project_id, on_done, background)
     local run = background and self.runInBackground or self.runOnline
     run(self, function(progress)
         progress(_("Connecting to Overleaf…"))
-        -- New notes need the editing channel; edits only the comment list.
         local feedback, threads
         local ready = self:try(session, "account", _("Could not send notes: %1"), function()
-            local err
-            if new then
-                feedback, err = Feedback:open(session, project_id)
-                if not feedback then return nil, err end
-            end
-            if edited then
-                threads, err = session:threads(project_id)
-                if not threads then
-                    if feedback then feedback:close() end
-                    return nil, err
-                end
-            end
-            return true
-        end, { background = background, retry = function() self:sendNotes(project_id, on_done) end })
+            feedback, threads = openForSending(session, project_id, pending)
+            return feedback ~= nil, threads -- or the message
+        end, { background = background, retry = retry })
         if not ready then return end
 
         local hintFor = self:hintFinder(session, project_id, record)
         local contextFor, closePdf = self:contextFinder(record.file, record.build)
-        local total, sent, as_comment, rough, unsent = #pending, 0, {}, {}, {}
-        local no_network = false
-        for index, item in ipairs(pending) do
-            progress(T(_("Sending note %1 of %2…"), index, #pending))
-            -- In the background the reader can change or delete the note
-            -- meanwhile; send it as it is now, and only if it still needs it.
-            local note = item.note
-            local result, send_err
-            if not Notes.isPending(item) or not util.arrayContains(notes.annotations, item) then
-                total = total - 1
-            elseif item.overleaf_sent then
-                result, send_err = editComment(session, project_id, threads, item, note, background)
-            else
-                result, send_err = sendNew(feedback, item, hintFor, contextFor)
-                if result and item.overleaf_replacement and result.kind == "comment" then
-                    table.insert(as_comment, { text = item.text, reason = result.reason })
-                end
+        local done = self:sendEach(notes, pending, function(item, note)
+            if item.overleaf_sent then
+                return self:sendEdit(session, project_id, threads, item, note, background)
             end
-            if result then
-                sent = sent + 1
-                if result.placement then
-                    item.overleaf_rough = result.placement ~= "exact" or nil -- said in its thread
-                    if item.overleaf_rough then table.insert(rough, item) end
-                end
-                item.overleaf_sent = os.time()
-                item.overleaf_thread = result.thread
-                item.overleaf_doc = result.doc or item.overleaf_doc
-                item.overleaf_attempt = nil
-                item.overleaf_held = nil
-                if not item.overleaf_replacement then
-                    item.overleaf_sent_note = result.note or note
-                end
-                -- Record it at once, so an interrupted run cannot send it twice.
-                notes.save({ item })
-                if background and not util.arrayContains(notes.annotations, item) then
-                    self:onNoteDeleted(item) -- while it was being sent
-                end
-            elseif send_err == COMPILING then
-                total = total - 1 -- sent once that is done
-                if self.compiling then self.compiling[item] = true end
-            elseif send_err then
-                local reason, network = Widgets.reason(send_err)
-                table.insert(unsent, { text = item.text, reason = reason })
-                if send_err == Feedback.NOT_FOUND then
-                    item.overleaf_held = note
-                elseif not network then
-                    self.not_accepted = self.not_accepted or setmetatable({}, { __mode = "k" })
-                    self.not_accepted[item] = note
-                end
-                notes.save() -- what sendNew() noted
-                if network then -- the others would wait for an answer too
-                    for i = index + 1, #pending do
-                        if Notes.isPending(pending[i]) then
-                            table.insert(unsent, { text = pending[i].text, reason = reason })
-                        end
-                    end
-                    no_network = true
-                    break
-                end
-            end
-        end
+            return sendNew(feedback, item, hintFor, contextFor)
+        end, background, progress)
         closePdf()
         if feedback then feedback:close() end
         self:keepSession(session, "account")
         Trapper:clear()
 
-        local all_sent = sent == total
-        if not no_network then
+        if not done.no_network then
             self.auto_send_paused = false -- see autoSend()
         end
-        if background then
-            if no_network then
-                -- Without the text of the notes: people share their logs.
-                logger.info("Overleaf: notes not sent, no answer:", #unsent)
-                self:notSentNotice()
-                return
-            end
-            UIManager:nextTick(function()
-                if #unsent > 0 then
-                    notify(_("Not sent; still on this device:") .. "\n" .. nameNotes(unsent)
-                        .. "\n\n" .. _("To try again, change the note or use Send notes in the Overleaf menu."))
-                elseif sent > 0 then
-                    Notification:notify(_("Sent to Overleaf."))
-                end
-                self:autoSend() -- notes saved while this send ran
-            end)
-            return
-        end
-        if on_done and all_sent then
-            -- Continue once this job has finished, so its progress messages
-            -- do not get tangled with the next job's.
-            UIManager:nextTick(function() on_done(true) end)
-            return
-        end
-        local lines = { all_sent and T(N_("Sent 1 note to Overleaf.", "Sent %1 notes to Overleaf.", total), total)
-            or T(N_("Sent %1 of 1 note to Overleaf.", "Sent %1 of %2 notes to Overleaf.", total), sent, total) }
-        if #rough > 0 then
-            table.insert(lines, _("Could not be placed exactly in the LaTeX source, so attached to the closest match or the whole line:")
-                .. "\n" .. nameNotes(rough))
-        end
-        if #as_comment > 0 then
-            table.insert(lines, _("Sent as a comment instead of a suggested edit:")
-                .. "\n" .. nameNotes(as_comment))
-        end
-        if #unsent > 0 then
-            table.insert(lines, _("Not sent; still on this device:") .. "\n" .. nameNotes(unsent))
-            failed(table.concat(lines, "\n\n"), function() self:sendNotes(project_id, on_done) end)
-        else
-            notify(table.concat(lines, "\n\n"))
-        end
+        if background then return self:reportBackgroundSend(done) end
+        local all_sent = done.sent == done.total
+        if not (on_done and all_sent) then reportSend(done, retry) end
+        -- Continue once this job has finished, so its progress messages do
+        -- not get tangled with the next job's.
         if on_done then UIManager:nextTick(function() on_done(all_sent) end) end
     end)
 end
@@ -889,14 +918,6 @@ function Overleaf:onAnnotationsModified(items)
         local removed = (items.index_modified or 0) < 0
         local note_removed = not removed and items.nb_notes_added == -1 and not item.note
         if removed or note_removed then self:onNoteDeleted(item, note_removed) end
-    end
-    for _i, changed in ipairs(items) do
-        if changed.overleaf_sent and changed.overleaf_thread and changed.overleaf_sent_note == nil
-            and not changed.overleaf_replacement and not changed.overleaf_imported then
-            -- Sent by an older version, which did not keep the sent text:
-            -- compare with Overleaf when sending (see editComment()).
-            changed.overleaf_sent_note = ""
-        end
     end
     -- Start once the note dialog has closed.
     UIManager:nextTick(function()

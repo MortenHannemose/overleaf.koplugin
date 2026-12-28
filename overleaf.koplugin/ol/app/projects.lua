@@ -224,7 +224,7 @@ end
 
 --- The file chosen to build on this reader, or nil for the project's own.
 function Overleaf:mainFile(project_id)
-    local record = (self:read("projects") or {})[project_id]
+    local record = self:projectRecord(project_id)
     return record and record.main_file
 end
 
@@ -411,18 +411,6 @@ end
 -- old PDF until it restarts.
 local function forgetWords() DocCache:clear() end
 
---- The project's open comments with their places in a new PDF.
--- @return list, or nil when that failed or was stopped
-function Overleaf:commentsFor(session, project_id, file, compiled)
-    local comments = self:fetchComments(session, project_id)
-    forgetWords() -- the PDF before this one had the same temporary name
-    local document = comments and require("document/documentregistry"):openDocument(file)
-    if not document then return nil end
-    local done = self:locateComments(session, project_id, comments, document, compiled)
-    document:close() -- also tells the registry
-    return done and comments or nil
-end
-
 --- Highlights belong to the old PDF. The new one starts without anything
 -- Overleaf already has, and without highlights that have no note.
 -- @param keep_plain true to keep those, when the project takes no comments
@@ -464,7 +452,7 @@ function Overleaf:download(project_id, name, opts)
     local function again()
         self:download(project_id, name, { asked = true, main_file = opts.main_file })
     end
-    local record = (self:read("projects") or {})[project_id]
+    local record = self:projectRecord(project_id)
     if not opts.asked and record and record.file and lfs.attributes(record.file, "mode") == "file"
         and self:askBeforeUpdate(project_id, record.file, again) then
         return
@@ -498,7 +486,7 @@ function Overleaf:download(project_id, name, opts)
 
         local wanted = self:read("auto_comments") == true
         -- Stopping skips the comments but keeps the new PDF.
-        local comments = wanted and self:commentsFor(session, project_id, temp, compiled) or nil
+        local comments = wanted and self:fetchComments(session, project_id, temp, compiled) or nil
         local removed = self:clearSentNotes(file, record.build, not self:canComment(project_id))
 
         local first = self:canComment(project_id)

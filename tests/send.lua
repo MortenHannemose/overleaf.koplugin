@@ -194,7 +194,8 @@ local function note(text, content, more)
 end
 local function suggestion(text, replacement, with_source)
     return note(text, "Suggested edit: " .. replacement, { overleaf_replacement = replacement,
-        overleaf_source = with_source and { file = "main.tex", line = 1, text = text } or nil })
+        overleaf_source = with_source and { file = "main.tex", line = 1, text = text,
+            before = TEXT:match("^(.-)" .. text:gsub("%p", "%%%0")), after = "" } or nil })
 end
 local function last() return shown[#shown] or {} end
 local function threadCount()
@@ -358,10 +359,6 @@ eq("gone: the other one stays", server.docs[1].text, "We test the model on text.
 eq("gone: a comment instead", threadCount(), 1)
 start({}, { doc("main", "the model, the model, the model\n") })
 eq("unclear which: no source", select(2, Feedback:open(Session:new(), "p", true):source("model")), Feedback.UNCLEAR)
-edit = suggestion("It is a fact", "It is true", true) -- from 0.2.4: without the source around it
-p = start({ edit })
-p:sendNotes("p")
-eq("older suggestion", server.docs[1].text:find("It is true that", 1, true) ~= nil, true)
 
 -- One note that cannot be placed does not hold up the others
 local lost_note, good = note("Smith and Jones, Journal of Things", "Wrong year"), note("round flowers", "Which?")

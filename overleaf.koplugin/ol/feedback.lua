@@ -235,21 +235,18 @@ function Feedback:locateSource(source)
     if not doc then return nil end
     local joined, err = self.channel:joinDoc(doc.id)
     if not joined then return nil, err end
+    local source_before, source_after = source.before or "", source.after or ""
     local best, best_score, best_distance, tied
-    local count, from = 0, 1
+    local from = 1
     while true do
         local first, last = joined.text:find(source.text, from, true)
         if not first then break end
-        count = count + 1
         local distance = math.abs(Anchor.lineOf(joined.text, first) - source.line)
-        local score, sure = 0, true
-        if source.before then -- not kept by versions up to 0.2.4
-            local before = common(source.before, joined.text:sub(math.max(first - AROUND, 1), first - 1), -1)
-            local after = common(source.after, joined.text:sub(last + 1, last + AROUND), 1)
-            score = before + after
-            sure = before >= math.min(ENOUGH, math.max(#source.before, 1))
-                or after >= math.min(ENOUGH, math.max(#source.after, 1))
-        end
+        local before = common(source_before, joined.text:sub(math.max(first - AROUND, 1), first - 1), -1)
+        local after = common(source_after, joined.text:sub(last + 1, last + AROUND), 1)
+        local score = before + after
+        local sure = before >= math.min(ENOUGH, math.max(#source_before, 1))
+            or after >= math.min(ENOUGH, math.max(#source_after, 1))
         if sure and (not best or score > best_score or score == best_score and distance < best_distance) then
             best, best_score, best_distance = { first = first, last = last, exact = true, unique = true }, score, distance
             tied = false
@@ -258,9 +255,7 @@ function Feedback:locateSource(source)
         end
         from = first + 1
     end
-    if not best or tied or count > 1 and not source.before then
-        return nil
-    end
+    if not best or tied then return nil end
     return doc, joined, best
 end
 

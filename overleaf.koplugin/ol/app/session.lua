@@ -66,9 +66,7 @@ end
 --- When unsent notes are sent: "auto" (in the background, when saved),
 -- "ask" (when the PDF is closed, or Wi-Fi comes on) or "manual".
 function Overleaf:sending()
-    -- Two separate settings up to version 0.1.1.
-    return self:read("sending") or (self:read("auto_send") and "auto")
-        or (self:read("ask_on_close") == false and "manual") or "auto"
+    return self:read("sending") or "auto"
 end
 
 --- Writes back session cookies that Overleaf renewed, and whether the
@@ -118,6 +116,11 @@ function Overleaf:projectSession(project_id, retry)
     return session, key, link
 end
 
+--- What is stored about a project whose PDF was downloaded, or nil.
+function Overleaf:projectRecord(project_id)
+    return (self:read("projects") or {})[project_id]
+end
+
 --- The project as it appeared in the account's last project list.
 function Overleaf:listedProject(project_id)
     for _i, project in ipairs(self:read("listing") or {}) do
@@ -129,7 +132,7 @@ end
 
 --- Runs a network job with progress messages. Inside `job`, call
 -- progress(text, fast) between steps; fast for a quick e-ink refresh. Only
--- runStoppable() and stoppableProgress() can be stopped.
+-- runStoppable() can be stopped.
 function Overleaf:runOnline(job)
     self:finishBackground()
     if self.busy then
@@ -298,52 +301,6 @@ local function adopt(session, answer)
     session.expired = answer.expired or nil
 end
 
---- A message with a Stop button, which is the only way to close it.
-local function stopDialog(text, on_stop)
-    return ButtonDialog:new{
-        title = text,
-        title_align = "center",
-        dismissable = false,
-        buttons = { { { text = _("Stop"), callback = on_stop } } },
-    }
-end
-
---- Such a message for a long job here, inside runOnline().
--- @return show(text), to call often: it shows the text at most once a second,
---   as that takes time, and returns false once stopped; and close()
-function Overleaf:stoppableProgress()
-    local co = coroutine.running()
-    local dialog, stopped, shown_at
-    local function close()
-        if dialog then UIManager:close(dialog) end
-        dialog = nil
-    end
-    local function show(text)
-        if stopped or shown_at == os.time() then return not stopped end
-        shown_at = os.time()
-        Trapper:clear()
-        close()
-        dialog = stopDialog(text, function()
-            stopped = true
-            close() -- also when the job has failed and does not come back
-        end)
-        UIManager:show(dialog)
-        UIManager:forceRePaint()
-        -- Let KOReader handle a tap on Stop before going on.
-        local handled, waiting = false, false
-        UIManager:scheduleIn(0.1, function()
-            handled = true
-            if waiting then coroutine.resume(co) end
-        end)
-        if not handled then
-            waiting = true
-            coroutine.yield()
-        end
-        return not stopped
-    end
-    return show, close
-end
-
 --- A way for a subprocess to change the text of a message: through a file.
 -- @return report(text), for the subprocess; start(dialog) and stop(), here
 local function textChannel()
@@ -383,10 +340,18 @@ end
 function Overleaf:runStoppable(session, text, action)
     Trapper:clear()
     local dialog, stopped
-    dialog = stopDialog(text, function()
-        stopped = true
-        dialog.dismiss_callback() -- set by Trapper
-    end)
+    dialog = ButtonDialog:new{
+        title = text,
+        title_align = "center",
+        dismissable = false, -- only with the button
+        buttons = { { {
+            text = _("Stop"),
+            callback = function()
+                stopped = true
+                dialog.dismiss_callback() -- set by Trapper
+            end,
+        } } },
+    }
     UIManager:show(dialog)
     UIManager:forceRePaint()
     local report, startUpdates, stopUpdates = textChannel()

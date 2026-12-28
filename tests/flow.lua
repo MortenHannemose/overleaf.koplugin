@@ -6,7 +6,8 @@ package.path = repo .. "/overleaf.koplugin/?.lua;" .. package.path
 G_reader_settings = { readSetting=function() end }
 local sent_context
 local sent_edit
-local resolved_threads, remote_threads, new_pdf = {}, {}
+local resolved_threads, remote_threads = {}, {}
+local new_pdf = { getPageCount = function() return 1 end, getTextBoxes = function() end }
 local fork_fails, meanwhile, pipe
 local placement
 local press_stop, stopped_compiles = nil, 0
@@ -52,7 +53,7 @@ local mods = {
    o.scroll_widget.htmlbox_widget={page_number=1,page_count=1,getPosFromAbsPos=function(_,p) return p end,document={openPage=function() return {close=function() end,getPageLinks=function()
      local l={} for uri in o.text:gmatch("<a href='([^']+)'") do l[#l+1]={uri=uri,x0=0,x1=5,y0=#l*10,y1=#l*10+9} end return l end} end}}; return o end },
  ["ui/widget/notification"]={ notify=function(_,text) shown[#shown+1]={kind="brief",text=text} end },
- ["document/documentregistry"]={ openDocument=function() return new_pdf end },
+ ["document/pdfdocument"]={ new=function() return new_pdf end },
  ["ui/widget/inputdialog"]={ input_face={size=20}, new=function(_,o) o.kind="input"; o.onShowKeyboard=function() end; o.onCloseKeyboard=function() end; o.getInputText=function() return o.typed end; return o end }, datastorage={ getSettingsDir=function() return "." end },
  ["apps/filemanager/filemanagerutil"]={ abbreviate=function(x) return x end },
  ["libs/libkoreader-lfs"]={ attributes=function(f) return not missing[f] and "file" or nil end },
@@ -165,7 +166,7 @@ store.account={cookie="a"}; menu_is("menu without PDF", "Projects, Settings")
 -- One setting for sending, also from the two of version 0.1.1
 p=fresh(); store.sending=nil; p:explainNotes("p"); check("first PDF: says when notes are sent", last().text:find("when you save it",1,true))
 store.sending="manual"; p:explainNotes("p"); check("first PDF: manual", last().text:find("until you send them",1,true))
-p=fresh(); store.sending=nil; check("automatic by default", p:sending()=="auto"); store.ask_on_close=false; check("old: not asked", p:sending()=="manual"); store.auto_send=true; check("old: automatic", p:sending()=="auto")
+p=fresh(); store.sending=nil; check("automatic by default", p:sending()=="auto");
 p:sendingMenuItems()[3].callback(); check("chosen", p:sending()=="manual")
 p:onCloseDocument(); check("manual: no reminder", store.prompt==nil); reply="ok"; p:onNetworkConnected(); check("manual: no question on Wi-Fi", #shown==0)
 store.sending="ask"; p:onCloseDocument(); check("ask: reminder", store.prompt~=nil)
@@ -344,7 +345,7 @@ local function deleted(...) local q=fresh{reply="ok"}; resolved_threads={}
   local tick,queue=ui.nextTick,{}; ui.nextTick=function(_,f) queue[#queue+1]=f end
   for _,i in ipairs{...} do q:onAnnotationsModified({i,nb_notes_added=-1,index_modified=-1}) end
   ui.nextTick=tick; for _,f in ipairs(queue) do f() end; return q end
-deleted({drawer="x",text="w",note="n",overleaf_sent=1,overleaf_thread="T1",overleaf_doc="d1"}, {drawer="x",text="w",note="n",overleaf_sent=1,overleaf_thread="Told"})
+deleted({drawer="x",text="w",note="n",overleaf_sent=1,overleaf_thread="T1",overleaf_doc="d1"}, {drawer="x",text="w",note="n",overleaf_sent=1,overleaf_thread="Told",overleaf_doc="docX"})
 check("asked once for two", #shown==1 and shown[1].text:find("the 2 comments",1,true)); shown[1].ok_callback()
 check("both resolved", table.concat(resolved_threads," ")=="d1/T1 docX/Told" and last().text~="Resolved.")
 deleted({drawer="x",text="w",note="n"}); check("unsent note: no question", #shown==0)
@@ -376,7 +377,7 @@ mine.overleaf_sent=1; p:editNote(mine); check("sent: no delete", not button(last
 p=fresh{reply="ok"}; store.account.email="me"; local written; local load0=mods["ol/comments"].load
 mods["ol/comments"].load=function() return {{thread_id="a",doc_id="d",quoted="q",thread={messages={{id="m1",content='[On: "q"]\nmine',user={email="me"}}}}},{thread_id="b",doc_id="d",quoted="q",thread={messages={{content="theirs",user={email="ann"}}}}}} end
 local remote='[On: "q"]\nmine'
-p.accountSession=function() return {state={},whoAmI=function() end,threads=function() return {a={messages={{id="m1",content=remote}}}} end,editMessage=function(_,_p,t,m,c) written=t..m..c return {} end} end
+p.accountSession=function() return {state={},whoAmI=function() end,threads=function() return {a={messages={remote and {id="m1",content=remote}}}} end,editMessage=function(_,_p,t,m,c) written=t..m..c return {} end} end
 p.projectSession=function() return p:accountSession(),"account" end; p:showComments("p"); local list_=last(); list_.item_table[2].callback(); check("list: not theirs", not canEdit(last()))
 list_.item_table[1].callback(); tapEdit(last()); check("list: own text", last().input=="mine"); last().typed="better"; button(last(),"Save")()
 check("list: changed on Overleaf", written=='am1[On: "q"]\nbetter' and list_.item_table[1].text:find("better",1,true)); mods["ol/comments"].load=load0
@@ -429,7 +430,7 @@ local function update(auto, load)
   q.ui.bookmark={removeItem=function(_,x) for i,y in ipairs(notes) do if x==y then table.remove(notes,i) end end end}
   local placed,real,rename,original={},q.notesOf,os.rename,mods["ol/comments"].load
   q.notesOf=function(s,f,closed) if closed then return {annotations=placed,add=function(i) placed[#placed+1]=i end,remove=function() end,save=function() end} end return real(s,f) end
-  new_pdf={getPageCount=function() return 1 end,close=function() end}; mods["ol/comments"].load=load
+  mods["ol/comments"].load=load
   file_log={}; os.rename=function() file_log[#file_log+1]="rename" return true end; q.ui.reloadDocument=function(_,swap) swap() end
   reader.instance={overleaf=q}; q:download("p","n",{asked=true}); os.rename=rename; mods["ol/comments"].load=original
   return placed end
@@ -439,7 +440,6 @@ check("the old PDF's words are forgotten", table.concat(file_log," ")=="rename c
 check("and is explained once", store.update_explained==true and last().timeout==nil)
 placed=update(true,function() return {{thread_id="t2",doc_id="d",page=1,quoted="b",thread={messages={{content='[On: "b"]\nmine',user=person("e")},{content="ok",user=person("ann")}}}},
   {thread_id="t4",doc_id="d",page=1,quoted="d",thread={messages={{content="new",user=person("ann")}}}},{thread_id="t5",quoted="gone",thread={messages={{content="x"}}}}} end)
-check("forgotten before comments are placed too", table.concat(file_log," ")=="clear rename clear")
 check("all from Overleaf", #notes==1 and #placed==2 and placed[1].note=="mine" and not placed[1].overleaf_imported and #placed[1].overleaf_messages==2 and placed[2].note=="ann: new" and placed[2].overleaf_imported)
 q.ui.annotation.annotations=placed; check("nothing fetched is sent back", #q:pendingNotes()==0)
 placed[1].note="changed"; check("own fetched comment can be edited", #q:pendingNotes()==1)
@@ -448,7 +448,6 @@ local edits=0; q.ui.highlight={showHighlightNoteOrDialog=function() edits=edits+
 placed[1].note="mine"; q.ui.highlight:showHighlightNoteOrDialog(1); check("own comment: thread, can be edited", last().kind=="viewer" and button(last(),"Reply") and canEdit(last()))
 q.ui.highlight:showHighlightNoteOrDialog(2); check("someone else's: thread", last().kind=="viewer" and button(last(),"Reply") and not canEdit(last()) and edits==0)
 placed=update(true,function() return nil,"no" end); check("failed fetch is said", #placed==0 and last().text:find("were not imported",1,true) and last().ok_text=="Try again")
-new_pdf=nil
 -- The question after closing a PDF waits while another book is open
 q=fresh{reply="ok"}; store.prompt={project_id="p",file="/x/a.pdf",closed=os.time()}; q.ui.document.file="/x/novel.epub"
 q:offerToSendAfterClose(); check("not in another book", #shown==0 and store.prompt~=nil)
@@ -523,13 +522,6 @@ press_stop=true; last().buttons[2][1].callback(); press_stop=nil; check("stopped
 files=choosing(nil,true); files[2].callback(); last().buttons[2][1].callback(); check("updated: main file changed", store.projects.p.main_file=="other.tex" and store.projects.p.build=="b2")
 files=choosing("other.tex",true); files[1].callback(); last().buttons[2][1].callback(); check("updated: back to Overleaf's", store.projects.p.main_file==nil)
 mods["ol/realtime"].connect=connect
--- A long job here can be stopped
-p=fresh(); local steps=0
-coroutine.wrap(function() local show,close=p:stoppableProgress()
-  check("goes on", show("one")==true); last().buttons[1][1].callback(); check("stops", show("two")==false); close(); steps=1 end)()
-check("stopped, and closed", steps==1 and last().is_closed)
-p=fresh(); local stuck; p:runOnline(function() p:stoppableProgress()("x"); stuck=last(); error("failed") end)
-stuck.buttons[1][1].callback(); check("Stop closes it after an error", stuck.is_closed)
 -- A subprocess can change the message
 p=fresh{reply="ok"}; local titles={}; local real=mods["ui/trapper"].dismissableRunInSubprocess
 mods["ui/trapper"].dismissableRunInSubprocess=function(_,task,dialog) dialog.setTitle=function(_,t) titles[#titles+1]=t end

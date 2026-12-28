@@ -391,7 +391,7 @@ local function applied(text, ops)
     return text
 end
 local tex = "Intro.\nIt is \\emph{very} effective, $x^2$ here.\n"
-local source = { file = "main.tex", line = 2, text = "\\emph{very} effective, $x^2$" }
+local source = { file = "main.tex", line = 2, text = "\\emph{very} effective, $x^2$", before = "Intro.\nIt is ", after = " here.\n" }
 local fb, log = fakeFeedback(tex)
 local result = fb:replace("very effective, x2", "\\emph{really} effective, $x^3$", nil, nil, source)
 eq("source edit tracked", result.kind, "tracked")

@@ -156,8 +156,7 @@ end
 -- @param pdf { pages = number of pages, words = function(page) }
 -- @param ask optional function(comment) returning what Session:sourceToPdf()
 --   does, for the comments that are not found
--- @param progress optional function(step, total); returning false cancels
--- @return true, or nil when cancelled
+-- @param progress optional function(step, total)
 function Comments.locate(list, pdf, ask, progress)
     local page_words, words = {}, {}
     local function wordsAt(page)
@@ -169,7 +168,7 @@ function Comments.locate(list, pdf, ask, progress)
         return words[page]
     end
     for index, comment in ipairs(list) do
-        if progress and not progress(index, #list) then return nil end
+        if progress then progress(index, #list) end
         local page, first, last
         if comment.passage and comment.quoted ~= "" then page, first, last = Anchor.findPassage(comment.passage, pdf.pages, wordsOn) end
         if page then
@@ -188,7 +187,6 @@ function Comments.locate(list, pdf, ask, progress)
         end
     end
     Comments.sort(list)
-    return true
 end
 
 --- Lowercase words of a passage, with LaTeX commands, braces and
