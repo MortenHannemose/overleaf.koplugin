@@ -258,21 +258,6 @@ local l, col = Comments._lineAndColumn("ab\ncdé\nfg", 7)
 eq("comment line", l, 3); eq("comment column", col, 0)
 l, col = Comments._lineAndColumn("ab\ncdé\nfg", 4)
 eq("comment line 2", l, 2); eq("comment column 2", col, 1)
-eq("words strip latex", table.concat(Comments.words("simple and \\emph{very} eﬀective"), " "), "simple and very effective")
-local page = {
-    { word = "The", x0 = 0, y0 = 100, x1 = 10, y1 = 110 },
-    { word = "method", x0 = 12, y0 = 100, x1 = 40, y1 = 110 },
-    { word = "is", x0 = 42, y0 = 100, x1 = 50, y1 = 110 },
-    { word = "The", x0 = 0, y0 = 300, x1 = 10, y1 = 310 },
-    { word = "method", x0 = 12, y0 = 300, x1 = 40, y1 = 310 },
-    { word = "is", x0 = 42, y0 = 300, x1 = 50, y1 = 310 },
-    { word = "simple.", x0 = 52, y0 = 300, x1 = 80, y1 = 310 },
-}
-local found = Comments.findOnPage("The method is simple", page, { { x = 0, y = 295, w = 300, h = 12 } })
-eq("on page count", found and #found, 4); eq("on page near synctex", found and found[1].y, 300)
-found = Comments.findOnPage("od is simple", page, { { x = 0, y = 295, w = 300, h = 12 } })
-eq("partial first word", found and #found, 3); eq("partial first word start", found and found[1].x, 12)
-eq("on page missing", Comments.findOnPage("nothing like it", page, {}), nil)
 do -- order of the list
     local list = { { id = "deleted", quoted = "", offset = 1, doc_index = 1 }, { id = "p2", quoted = "a", page = 2, rects = {}, offset = 2, doc_index = 1 },
         { id = "missing", quoted = "b", offset = 9, doc_index = 1 }, { id = "p1", quoted = "c", page = 1, rects = {}, offset = 5, doc_index = 1 } }
@@ -291,38 +276,6 @@ do -- line numbers in the margin of review copies
     eq("line numbers left out", #kept, 7); eq("other numbers stay", kept[7].word, "100")
     eq("short columns stay", #Comments.withoutLineNumbers(table_), 6)
 end
-found = Comments.findOnPage("method", page, { { x = 0, y = 295, w = 300, h = 12 } })
-eq("single word", found and #found, 1); eq("single word near synctex", found and found[1].y, 300)
-
-local function line(text, y)
-    local out = {}
-    for w in text:gmatch("%S+") do out[#out + 1] = { word = w, x0 = #out * 10, y0 = y, x1 = #out * 10 + 8, y1 = y + 8 } end
-    return out
-end
-local function joined(...)
-    local out = {}
-    for _, l in ipairs({ ... }) do for _, w in ipairs(l) do out[#out + 1] = w end end
-    return out
-end
-local pdf = joined(line("by g σ(a), where the gain g > 0 is a single", 100),
-    line("ROC margin over WeiPer-KLD, +0.52 pp., is not signifi-", 110),
-    line("cant either. GID-Maha\226\128\153 s mar- gin over the runner-up of Tab. 1, kNN at", 120),
-    line("we fine-tune ConvNeXt-V2-Atto and a ViT-B [24], all with five seeds.", 130))
-local function shown(q)
-    local _, text = Comments.findOnPage(q, pdf, { { x = 0, y = 100, w = 300, h = 40 } })
-    return text
-end
-eq("symbol between words", shown("$g>0$"), "g > 0")
-eq("line-break hyphen", shown("margin over WeiPer-KLD, $+0.52$ pp., is not significant either"), "margin over WeiPer-KLD, +0.52 pp., is not signifi- cant either.")
-eq("curly apostrophe", shown("GID-Maha's margin over the runner-up of"), "GID-Maha\226\128\153 s mar- gin over the runner-up of")
-eq("reference at the end", (shown("GID-Maha's margin over the runner-up of \\cref{tab:main}") or ""):match("^GID%-Maha.* of Tab%."), "GID-Maha\226\128\153 s mar- gin over the runner-up of Tab.")
-eq("citation in the middle", shown("fine-tune ConvNeXt-V2-Atto and a ViT-B~\\citep{he2022mae}, all with five seeds"), "fine-tune ConvNeXt-V2-Atto and a ViT-B [24], all with five seeds.")
-eq("reference only", shown("\\cref{tab:corruption-lopo}"), nil)
-eq("whole word preferred", select(2, Comments.findOnPage("SCALE", line("at both scales. SCALE [72] and", 100), {})), "SCALE")
-local numbered = joined(line("Averages are 381 taken over combinations of model", 100), line("its AU- 402 ROC margin over WeiPer-KLD, +0.52 pp., is not signifi- 403 cant either.", 110))
-eq("line numbers in the margin", select(2, Comments.findOnPage("Averages are taken over combinations", numbered, {})), "Averages are 381 taken over combinations")
-eq("line numbers and hyphens", select(2, Comments.findOnPage("its AUROC margin over WeiPer-KLD, $+0.52$ pp., is not significant either", numbered, {})), "its AU- 402 ROC margin over WeiPer-KLD, +0.52 pp., is not signifi- 403 cant either.")
-
 local alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
 local k1, k2 = util.secretString(alphabet, 4), util.secretString(alphabet, 4)
 eq("key length", #k1, 4)
@@ -418,12 +371,16 @@ fb, log = fakeFeedback("one same words. two same words.")
 result = fb:replace("same words.", "other words.", { file = "main.tex", line = 1 }, nil, nil, { before = "words. two", after = "" })
 eq("context decides which", applied("one same words. two same words.", log.ops), "one same words. two other words.")
 
+fb, log = fakeFeedback("Daniel Ziegler and others wrote this.")
+eq("a hint in the reference list: no edit of the text", fb:replace("Daniel", "Dan", { file = "output.bbl", line = 9 }, nil, nil, { before = "", after = "Ziegler and others. 2019" }).kind, "comment")
+
 local function page(text) local w = {}; for word in text:gmatch("%S+") do w[#w + 1] = { word = word, x0 = 0, y0 = 0, x1 = 1, y1 = 1 } end return w end
 
 -- Finding comments in a PDF: searched first, Overleaf asked about the rest
 local function located(source, quoted, texts, ask)
     local first, last = source:find(quoted, 1, true)
-    local comment = { quoted = quoted, passage = Anchor.passage(source, first, last), doc_index = 1, offset = 0 }
+    local comment = { quoted = quoted, doc_index = 1, offset = 0 }
+    comment.passage, comment.captions = Comments.toFind(source, first, last)
     local pdf = { pages = #texts, words = function(p) return page(texts[p]) end }
     Comments.locate({ comment }, pdf, ask)
     return comment
@@ -452,6 +409,79 @@ local two = {}
 for i = 1, 2 do two[i] = { quoted = "$y$", passage = nil, doc_index = 1, offset = i } end
 Comments.locate(two, { pages = 1, words = function() return page("a b") end }, gone)
 eq("compile discarded: asked once", asked, 1)
+
+-- A word from an image or the reference list, that is in the text too
+do
+    local tex = "More bees came in the evening than expected.\nBatch processing of visits took a day.\n% old remark\n\n\n\n\\centering\n\\includegraphics{plot.pdf}\n\\caption{Counts over the day.}\n\\label{fig:tulips}"
+    local function find(selection, line, before, after)
+        local match = Anchor.find(tex, selection, line, { before = before, after = after })
+        return match and tostring(match.ambiguous or not match.exact) or "none"
+    end
+    eq("word of an image", find("evening", 8, "Visits per hour Morning", "Figure 1: Counts over the day."), "true")
+    eq("word of an image and its caption", find("Counts", 8, "Season Tent Morning", "Visits Hours Species"), "true")
+    eq("word of the reference list", find("Batch", nil, "[1] Sergey Ioffe.", "normalization. ICML, 2015."), "true")
+    eq("the text itself", find("Batch", nil, "came in the evening than expected.", "processing of visits took a day."), "false")
+    eq("on the line SyncTeX gives", find("Batch", 2, "x y z", "p q r"), "false")
+    eq("only in a comment", find("old remark", 8, "x y z", "p q r"), "none")
+    eq("only in a label", find("tulips", 8, "x y z", "p q r"), "none")
+end
+
+-- Figures: the caption is marked, never words of the text around it
+local paper = [[The width of the figure is the same as before.
+\begin{figure}[t]
+  \begin{subfigure}{.5\linewidth}\includegraphics[width=\linewidth]{a.png}\caption{Left.}\end{subfigure}
+  % \caption{An older caption that nobody sees any more.}
+  \includegraphics{b.png}
+  \caption[Short]{Visits to round flowers during the day.}\label{fig:a}
+\end{figure}
+More text about the width follows. \includegraphics[height=1cm]{logo.png}]]
+local function captioned(quoted, texts, ask)
+    return located(paper, quoted, texts, ask)
+end
+local shown_paper = { "The width of the figure is the same as before. More text about the width follows.", "Figure 1: Visits to round flowers during the day." }
+for _, quoted in ipairs({ "\\includegraphics{b.png}", "\\includegraphics[width=\\linewidth]{a.png}", "b.png", "width=\\linewidth", "\\begin{figure}[t]", "\\label{fig:a}" }) do
+    c = captioned(quoted, shown_paper)
+    eq("figure: " .. quoted, tostring(c.page) .. " " .. tostring(c.approximate) .. " " .. tostring(c.text):match("^%S+"), "2 true Figure")
+end
+eq("a caption's own words", captioned("round flowers", shown_paper).approximate, nil)
+local function boxes() return 1, { { x = 72, y = 235, w = 229, h = 9 }, { x = 72, y = 100, w = 467, h = 500 },
+    { x = 72, y = 152, w = 300, h = 150 }, { x = 72, y = 152, w = 300, h = 150 } } end
+c = captioned("\\includegraphics[height=1cm]{logo.png}", shown_paper, boxes)
+eq("image without a caption: its lower edge", #c.rects .. " " .. c.rects[1].y .. " " .. c.rects[1].w .. " " .. c.rects[1].h, "1 290 100 12")
+c = located(src, "small model", { "Everything here was rewritten since then" }, boxes)
+eq("boxes around others are left out", #c.rects .. " " .. c.rects[1].y, "1 235")
+c = captioned("b.png", { "List of Figures 1 Visits to round flowers during the day.", "Figure 1: Visits to round flowers during the day." }, function() return 2, { { x = 0, y = 0, w = 9, h = 9 } } end)
+eq("not in the list of figures", c.page .. " " .. tostring(c.approximate) .. " " .. tostring(c.text):match("^%S+"), "2 true Figure")
+
+-- An image by a command of one's own, and the column around a listing
+local function column() return 1, { { x = 72, y = 197, w = 229, h = 9 }, { x = 311, y = 125, w = 229, h = 548 } } end
+c = located("Before it. \\pic After it.", "\\pic", { "Something else entirely is here." }, column)
+eq("no box over the text", c.rects[1].h .. " " .. c.rects[2].y .. " " .. c.rects[2].h, "9 661 12")
+-- What has no words of its own is not taken for what the PDF has there
+local algorithm = [[We count the bees with a loop over all flowers.
+\begin{algorithm}\caption{Counting bees}
+\For{each flower} \State $n \gets n+1$ \EndFor \State \Return $n$
+\end{algorithm}
+\begin{table}\centering\caption{Species in the tent}
+\begin{tabular}{lr}\toprule Species & Count \\ \midrule Bombus & 14 \\ Apis & 122 \\ \bottomrule\end{tabular}\end{table}]]
+local counted = { "We count the bees with a loop over all flowers. Algorithm 1 Counting bees 1: for each flower do 2: n ←n + 1 3: end for 4: return n Table 1: Species in the tent Species Count Bombus 14 Apis 122" }
+for _, quoted in ipairs({ "\\Return $n$", "\\EndFor", "$n \\gets n+1$" }) do
+    c = located(algorithm, quoted, counted)
+    eq("not sure: " .. quoted, c.page and c.text, nil)
+end
+eq("words in an algorithm", located(algorithm, "each flower", counted).text, "each flower")
+eq("formula between words", located("The rate $\\lambda$ of insects was high in the tent.", "$\\lambda$", { "The rate λ of insects was high in the tent." }).text, "λ")
+-- Text and a figure that the PDF has far from it; and long comments
+local flowers = "Bees like rewarding flowers.\n\\begin{figure}[b]\\includegraphics{a}\\caption{Visits to round flowers.}\\end{figure}\nThe tent was large and green."
+local apart = { "Bees like rewarding flowers. The tent was large and green. Figure 1: Visits to round flowers." }
+eq("text and the figure after it", located(flowers, flowers:match("rewarding.*\\end{figure}"), apart).text, "rewarding flowers.")
+eq("figure and the text after it", located(flowers, flowers:match("\\caption.*green%."), apart).text, "Visits to round flowers.")
+eq("text on both sides", located(flowers, flowers:match("rewarding.*green%."), apart).text, "rewarding flowers. The tent was large and green.")
+local many = {}
+for i = 1, 600 do many[i] = "word" .. string.char(97 + i % 26, 97 + math.floor(i / 26)) end
+many = table.concat(many, " ")
+c = located(many, many, { many })
+eq("long comment: its beginning", c.text and many:find(c.text, 1, true) == 1 and #c.text > 1400 and #c.text <= 1500, true)
 
 -- What reads differently in the PDF, or is not there
 local function placed(source, quoted, ...) return located(source, quoted, { ... }).text end

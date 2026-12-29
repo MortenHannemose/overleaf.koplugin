@@ -536,7 +536,7 @@ function Overleaf:threadSections(comment, can_write)
         if condition then table.insert(parts, Widgets.remark(text)) end
     end
     remark(comment.quoted == "", _("The text this comment is on has been deleted on Overleaf."))
-    remark(comment.approximate, _("These words were not found in this PDF. The highlight is about where they belong."))
+    remark(comment.approximate, _("This was not found in the PDF, so the highlight is only approximate."))
     remark(comment.not_found, _("These words were not found in your PDF. They may have been changed or deleted, or be newer than your PDF."))
     remark(comment.rough, _("Your passage could not be placed exactly in the LaTeX source, so on Overleaf this is attached to the closest match or the whole line."))
     remark(comment.resolved, _("This comment was resolved on Overleaf."))
