@@ -26,6 +26,7 @@ local ui = { show=function(_,w) shown[#shown+1]=w end, nextTick=function(_,f) f(
 local store
 local registered = {}
 local file_log = {} -- what was renamed, and when KOReader's cache was cleared
+local own_dir=os.tmpname(); os.remove(own_dir); os.execute("mkdir "..own_dir) -- so that several can run at once
 local mods = {
  ["document/doccache"]={ clear=function() file_log[#file_log+1]="clear" end },
  dispatcher={ registerAction=function(_,name,o) registered[name]=o end },
@@ -54,7 +55,7 @@ local mods = {
      local l={} for uri in o.text:gmatch("<a href='([^']+)'") do l[#l+1]={uri=uri,x0=0,x1=5,y0=#l*10,y1=#l*10+9} end return l end} end}}; return o end },
  ["ui/widget/notification"]={ notify=function(_,text) shown[#shown+1]={kind="brief",text=text} end },
  ["document/pdfdocument"]={ new=function() return new_pdf end },
- ["ui/widget/inputdialog"]={ input_face={size=20}, new=function(_,o) o.kind="input"; o.onShowKeyboard=function() end; o.onCloseKeyboard=function() end; o.getInputText=function() return o.typed end; return o end }, datastorage={ getSettingsDir=function() return "." end },
+ ["ui/widget/inputdialog"]={ input_face={size=20}, new=function(_,o) o.kind="input"; o.onShowKeyboard=function() end; o.onCloseKeyboard=function() end; o.getInputText=function() return o.typed end; return o end }, datastorage={ getSettingsDir=function() return own_dir end },
  ["apps/filemanager/filemanagerutil"]={ abbreviate=function(x) return x end },
  ["libs/libkoreader-lfs"]={ attributes=function(f) return not missing[f] and "file" or nil end },
  util={ htmlEscape=function(x) return (x:gsub("[&<>]",{["&"]="&amp;",["<"]="&lt;",[">"]="&gt;"})) end, getSafeFilename=function(x) return x end, cleanupSelectedText=function(x) return x end, arrayContains=function(t,x) for _,v in ipairs(t) do if v==x then return true end end end },
@@ -78,9 +79,9 @@ local mods = {
    function s:openSharedProject() return nil,"bad link" end
    return s end },
  ["ol/realtime"]={},
- ["ol/comments"]={ load=function() return {{thread_id="t1",doc_id="d1",quoted="word",page=1,thread={messages={{content="hi"}}}}} end,
+ ["ol/comments"]={ load=function() return {{thread_id="t1",doc_id="d1",file="sec/a.tex",line=61,quoted="word",page=1,thread={messages={{content="hi"}}}}} end,
    locate=function(list) for _,c in ipairs(list) do c.rects={{x=1,y=1,w=1,h=1}}; c.text="word" end return true end,
-   words=function() return {"word"} end, findOnPage=function() return {{x=1,y=1,w=1,h=1}},"word" end },
+   words=function() return {"word"} end },
  ["ol/feedback"]={ open=function() if reply~="ok" then return nil,"no channel" end
    return { close=function() end, comment=function(_,_t,note,_h,context) sent_context=context; return {thread="T"..note,doc="d1",placement=placement or "exact"} end,
      replace=function(_,_t,r,_h,note) sent_edit={r,note}; return {kind="tracked",doc="d1"} end } end },
@@ -225,6 +226,30 @@ p=fresh{reply="ok"}; p.ui.document.getTextBoxes=function() return {} end
 p.ui.annotation.addItem=function(a,x) table.insert(a.annotations,x) end; p:getComments("p")
 check("comment imported", #p.ui.annotation.annotations==2 and p.ui.annotation.annotations[2].note=="Someone: hi" and #p:pendingNotes()==1)
 p=fresh{reply="ok"}; p:showComments("p"); check("comments listed", last().kind=="menu" and #last().item_table==1)
+-- Listing right after importing does not get them again, but later it does
+do local C=mods["ol/comments"]; local load,loads=C.load,0; C.load=function(...) loads=loads+1; return load(...) end
+  local time,now=os.time,os.time(); os.time=function(t) return t and time(t) or now end
+  local function count(f) loads=0; f(); return loads end
+  local function import() p:getComments("p") end
+  local function list() p:showComments("p") end
+  p=fresh{reply="ok"}; p.ui.document.getTextBoxes=function() return {} end; p.ui.annotation.addItem=function(a,x) table.insert(a.annotations,x) end
+  p.ui.bookmark={removeItem=function(_,x) for i,y in ipairs(p.ui.annotation.annotations) do if x==y then table.remove(p.ui.annotation.annotations,i) end end end}
+  import(); check("list after import: not again", count(list)==0 and last().kind=="menu" and last().item_table[1].mandatory=="p. 1")
+  check("listed a second time: live", count(list)==1)
+  import(); now=now+61; check("a minute later: live", count(list)==1)
+  import(); p:runOnline(function() end); check("after another job: live", count(list)==1)
+  import(); p:runInBackground(function() end); check("after a background job: live", count(list)==1)
+  import(); store.projects.p.file="/x/other.pdf"; check("with another PDF open: live", count(list)==1); store.projects.p.file="/x/a.pdf"
+  import(); check("another project: live", count(function() p:showComments("q") end)==1)
+  C.load=load; os.time=time end
+-- A project one can only read: no answering or resolving
+do p=fresh{reply="ok"}; store.listing={{id="p",name="n",access="readOnly"}}
+  local function buttons() local t={}; for _,row in ipairs(last().buttons_table or last().buttons) do for _,b in ipairs(row) do t[#t+1]=b.text end end return table.concat(t,", ") end
+  p:showComments("p"); last().item_table[1].callback(); check("read-only, from the list", buttons()=="Show on p. 1, Close")
+  local item={drawer="x",text="word",note="Someone: hi",page=1,overleaf_imported=true,overleaf_sent=1,overleaf_thread="t1"}
+  p:showImported("p",item); check("read-only, from the PDF", buttons()=="Close")
+  p:askToResolve("p",{{thread_id="t1"}}); check("read-only, highlight removed", last().kind~="confirm" and last().text:find("^Removed here only"))
+  store.listing=nil end
 -- What could only be placed roughly is named when the user sends, and said in its thread
 placement="line"; p=fresh{reply="ok"}; note=p.ui.annotation.annotations[1]; p:sendNotes("p")
 check("rough note named", last().text:find("closest match or the whole line:\n• “t”",1,true) and note.overleaf_rough)
@@ -233,8 +258,9 @@ check("automatic: no list", #shown==1 and shown[1].kind=="brief" and shown[1].te
 p:showImported("p",note); check("but in its thread", last().text:find("could not be placed exactly",1,true)); placement=nil
 -- Comments that are not in the PDF
 local locate=mods["ol/comments"].locate; mods["ol/comments"].locate=function(list) for _,c in ipairs(list) do c.page=nil end return true end
-p=fresh{reply="ok"}; p:showComments("p"); check("marked in the list", last().item_table[1].mandatory=="not found in PDF")
+p=fresh{reply="ok"}; p:showComments("p"); check("marked in the list", last().item_table[1].mandatory=="a.tex, line 61")
 last().item_table[1].callback(); check("and in the thread", last().text:find("not found in your PDF",1,true))
+check("with all of the words, as the title is one line", last().text:find("“word” in sec/a.tex, line 61",1,true) and not last().title_multilines)
 p.ui.annotation.annotations[2]={drawer="x",text="w",page=7,pboxes={{x=1,y=1,w=1,h=1}},overleaf_thread="t1",overleaf_imported=true,overleaf_sent=1}
 p:showComments("p"); check("page of the imported one", last().item_table[1].mandatory=="p. 7"); mods["ol/comments"].locate=locate
 -- The first PDF: how to comment. Opening one starts a new instance of the plugin.
@@ -375,7 +401,7 @@ last().ok_callback(); check("unsent note deleted", gone==mine)
 mine.overleaf_sent=1; p:editNote(mine); check("sent: no delete", not button(last(),"Delete"))
 -- From the list: own comments can be edited too, on the PDF or not
 p=fresh{reply="ok"}; store.account.email="me"; local written; local load0=mods["ol/comments"].load
-mods["ol/comments"].load=function() return {{thread_id="a",doc_id="d",quoted="q",thread={messages={{id="m1",content='[On: "q"]\nmine',user={email="me"}}}}},{thread_id="b",doc_id="d",quoted="q",thread={messages={{content="theirs",user={email="ann"}}}}}} end
+mods["ol/comments"].load=function() return {{thread_id="a",doc_id="d",file="a.tex",line=1,quoted="q",thread={messages={{id="m1",content='[On: "q"]\nmine',user={email="me"}}}}},{thread_id="b",doc_id="d",file="a.tex",line=1,quoted="q",thread={messages={{content="theirs",user={email="ann"}}}}}} end
 local remote='[On: "q"]\nmine'
 p.accountSession=function() return {state={},whoAmI=function() end,threads=function() return {a={messages={remote and {id="m1",content=remote}}}} end,editMessage=function(_,_p,t,m,c) written=t..m..c return {} end} end
 p.projectSession=function() return p:accountSession(),"account" end; p:showComments("p"); local list_=last(); list_.item_table[2].callback(); check("list: not theirs", not canEdit(last()))
@@ -562,4 +588,4 @@ FB.open=open
 -- What people write is not taken for HTML
 p:showThread("p",{quoted="a passage",thread_id="t",thread={messages={{user={first_name="A <b>"},content="x < y & z\nnew line",timestamp=1000}}}},true)
 check("text is escaped", last().text:find("x &lt; y &amp; z<br/>new line",1,true) and last().text:find("A &lt;b&gt;",1,true) and last().title=="“a passage”")
-print(n.." checks, "..fails.." failed"); os.exit(fails==0 and 0 or 1)
+os.execute("rm -r "..own_dir); print(n.." checks, "..fails.." failed"); os.exit(fails==0 and 0 or 1)

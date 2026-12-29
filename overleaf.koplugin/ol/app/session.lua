@@ -145,6 +145,7 @@ function Overleaf:runOnline(job)
         -- this never runs and nothing would clear the flag.
         if self.busy then return end
         self.busy = true
+        self:forgetImported()
         Trapper:wrap(function()
             local function progress(text, fast)
                 Trapper:info(text, fast, true) -- true: tapping does nothing
@@ -167,6 +168,7 @@ end
 function Overleaf:runInBackground(job)
     if self.busy then return end
     self.busy = true
+    self:forgetImported()
     local co = coroutine.create(function() job(function() end) end)
     self.background = co
     local function step()

@@ -26,6 +26,11 @@ local when = Widgets.when
 
 local Overleaf = {}
 
+-- The comments that were just put on a PDF, for showComments():
+-- { project_id, list, time }.
+local imported
+local IMPORTED_FOR = 60 -- seconds
+
 -- Reading existing comments ----------------------------------------------------
 
 --- @param short whether the first name will do
@@ -157,7 +162,7 @@ end
 -- when that fails.
 -- @param file, compiled optional, see fetchComments()
 -- @param retry function() trying the whole job again
--- @return list of comments, settings key of the session -- or nil
+-- @return list of comments, or nil
 function Overleaf:loadComments(project_id, file, compiled, retry)
     local session, key, link = self:projectSession(project_id, retry)
     if not session then return end
@@ -167,7 +172,7 @@ function Overleaf:loadComments(project_id, file, compiled, retry)
         return self:fetchComments(session, project_id, file, compiled)
     end, { retry = not link and retry or nil })
     Trapper:clear()
-    return list, key
+    return list
 end
 
 --- Fetches the project's comments now and shows them on its PDF.
@@ -181,6 +186,7 @@ function Overleaf:getComments(project_id)
             function() self:getComments(project_id) end)
         if not list then return end
         local shown, missed, deleted = self:placeComments(self:notesOf(record.file), list)
+        self:keepImported(project_id, list)
         if #list == 0 then
             notify(_("This project has no open comments."))
             return
@@ -206,79 +212,103 @@ function Overleaf:getComments(project_id)
     end)
 end
 
+--- Remembers the comments just put on a project's PDF, so that listing them
+-- right after does not get them again.
+function Overleaf:keepImported(project_id, list)
+    imported = { project_id = project_id, list = list, time = os.time() }
+end
+
+--- Something may have changed on Overleaf since keepImported().
+function Overleaf:forgetImported()
+    imported = nil
+end
+
+--- Lists the project's open comments: those just imported, but only once, so
+-- that opening the list again always gets what is on Overleaf now.
 function Overleaf:showComments(project_id)
     local record = self:projectRecord(project_id)
+    -- Page numbers only when that PDF is the one open.
+    local open = record and self.ui.document and self.ui.document.file == record.file
+    local recent = open and imported
+    if recent and recent.project_id == project_id and math.abs(os.time() - recent.time) <= IMPORTED_FOR then
+        self:forgetImported()
+        self:listComments(project_id, recent.list, open)
+        return
+    end
     self:runOnline(function(progress)
         progress(_("Getting comments…"))
-        -- Page numbers only when that PDF is the one open.
-        local open = record and self.ui.document and self.ui.document.file == record.file
-        local list, key = self:loadComments(project_id, open and record.file or nil, nil,
+        local list = self:loadComments(project_id, open and record.file or nil, nil,
             function() self:showComments(project_id) end)
-        if not list then return end
-        if #list == 0 then
-            notify(_("This project has no open comments."))
-            return
-        end
-
-        -- Importing may have asked Overleaf about those that are not found.
-        local places = {}
-        for _i, item in ipairs(open and self.ui.annotation.annotations or {}) do
-            if item.overleaf_thread then places[item.overleaf_thread] = item end
-        end
-        for _i, comment in ipairs(list) do
-            local item = not comment.page and places[comment.thread_id]
-            if item then
-                comment.page, comment.rects, comment.approximate = item.page, item.pboxes or {}, item.overleaf_approximate
-            end
-            comment.not_found = open and not comment.page and comment.quoted ~= ""
-        end
-
-        local items = {}
-        local menu
-        local function title() return T(_("Open comments (%1)"), #items) end
-        local function removeFromList(comment)
-            for i = #items, 1, -1 do
-                if items[i].comment == comment then table.remove(items, i) end
-            end
-            if #items == 0 then
-                UIManager:close(menu)
-            else
-                menu:switchItemTable(title(), items, -1) -- -1: stay on this page
-            end
-        end
-        local function line(message)
-            return self:authorName(message, true) .. ": " .. message.content:gsub("%s+", " ")
-        end
-        for _i, comment in ipairs(list) do
-            local first = comment.thread.messages[1]
-            local own = places[comment.thread_id]
-            comment.on_edited = function()
-                for _j, item in ipairs(items) do
-                    if item.comment == comment then item.text = line(comment.thread.messages[1]) end
-                end
-                menu:switchItemTable(title(), items, -1)
-            end
-            if own and not own.overleaf_imported then
-                comment.edit = not own.overleaf_replacement and function()
-                    self:editNote(own, function(text)
-                        first.content = Notes.splitComment(first.content) .. text
-                        comment.on_edited()
-                    end)
-                end
-            end
-            table.insert(items, {
-                comment = comment,
-                text = line(first),
-                mandatory = comment.page and T(_("p. %1"), comment.page)
-                    or comment.quoted == "" and _("text deleted on Overleaf")
-                    or comment.not_found and _("not found in PDF") or nil,
-                callback = function()
-                    self:showThread(project_id, comment, key == "account", menu, removeFromList)
-                end,
-            })
-        end
-        menu = showMenu(title(), items)
+        if list then self:listComments(project_id, list, open) end
     end)
+end
+
+--- @param list what loadComments() returned
+-- @param open whether the project's PDF is the one open
+function Overleaf:listComments(project_id, list, open)
+    if #list == 0 then
+        notify(_("This project has no open comments."))
+        return
+    end
+
+    -- Importing may have asked Overleaf about those that are not found.
+    local places = {}
+    for _i, item in ipairs(open and self.ui.annotation.annotations or {}) do
+        if item.overleaf_thread then places[item.overleaf_thread] = item end
+    end
+    for _i, comment in ipairs(list) do
+        local item = not comment.page and places[comment.thread_id]
+        if item then
+            comment.page, comment.rects, comment.approximate = item.page, item.pboxes or {}, item.overleaf_approximate
+        end
+        comment.not_found = open and not comment.page and comment.quoted ~= ""
+    end
+
+    local items = {}
+    local menu
+    local function title() return T(_("Open comments (%1)"), #items) end
+    local function removeFromList(comment)
+        for i = #items, 1, -1 do
+            if items[i].comment == comment then table.remove(items, i) end
+        end
+        if #items == 0 then
+            UIManager:close(menu)
+        else
+            menu:switchItemTable(title(), items, -1) -- -1: stay on this page
+        end
+    end
+    local function line(message)
+        return self:authorName(message, true) .. ": " .. message.content:gsub("%s+", " ")
+    end
+    for _i, comment in ipairs(list) do
+        local first = comment.thread.messages[1]
+        local own = places[comment.thread_id]
+        comment.on_edited = function()
+            for _j, item in ipairs(items) do
+                if item.comment == comment then item.text = line(comment.thread.messages[1]) end
+            end
+            menu:switchItemTable(title(), items, -1)
+        end
+        if own and not own.overleaf_imported then
+            comment.edit = not own.overleaf_replacement and function()
+                self:editNote(own, function(text)
+                    first.content = Notes.splitComment(first.content) .. text
+                    comment.on_edited()
+                end)
+            end
+        end
+        table.insert(items, {
+            comment = comment,
+            text = line(first),
+            -- Without a page, where to find it on Overleaf.
+            mandatory = comment.page and T(_("p. %1"), comment.page)
+                or T(_("%1, line %2"), comment.file:match("[^/]+$"), comment.line),
+            callback = function()
+                self:showThread(project_id, comment, self:canComment(project_id), menu, removeFromList)
+            end,
+        })
+    end
+    menu = showMenu(title(), items)
 end
 
 --- Whether a message of a thread can be edited here: the user's own ones. The
@@ -425,7 +455,7 @@ function Overleaf:showImported(project_id, item)
             edit = edit,
         }
     end
-    local can_write = self:read("account") ~= nil
+    local can_write = self:canComment(project_id)
     local shown = current()
     self:showThread(project_id, shown, can_write)
     if not self:canSend() or self.busy or not NetworkMgr:isConnected() then return end
@@ -507,7 +537,7 @@ function Overleaf:askToResolve(project_id, deleted)
             if done then Trapper:clear() end
         end)
     end
-    if not self:canSend() or not NetworkMgr:isConnected() then
+    if not self:canSend(project_id) or not NetworkMgr:isConnected() then
         notify(N_("Removed here only. The comment is still on Overleaf.",
             "Removed here only. The comments are still on Overleaf.", count), 3)
         return
@@ -535,9 +565,12 @@ function Overleaf:threadSections(comment, can_write)
     local function remark(condition, text)
         if condition then table.insert(parts, Widgets.remark(text)) end
     end
-    remark(comment.quoted == "", _("The text this comment is on has been deleted on Overleaf."))
+    remark(comment.quoted == "", T(_("The text this comment is on has been deleted on Overleaf. It was in %1, line %2."),
+        comment.file, comment.line))
     remark(comment.approximate, _("This was not found in the PDF, so the highlight is only approximate."))
-    remark(comment.not_found, _("These words were not found in your PDF. They may have been changed or deleted, or be newer than your PDF."))
+    -- The title may be cut off, and there is no highlight to see the words.
+    remark(comment.not_found, T(_("This is on “%1” in %2, line %3, which was not found in your PDF. It may have been changed, be newer than your PDF, or be in a part that the PDF leaves out."),
+        Widgets.shorten(comment.quoted, 300), comment.file, comment.line))
     remark(comment.rough, _("Your passage could not be placed exactly in the LaTeX source, so on Overleaf this is attached to the closest match or the whole line."))
     remark(comment.resolved, _("This comment was resolved on Overleaf."))
     return parts

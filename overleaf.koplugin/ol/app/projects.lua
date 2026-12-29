@@ -540,7 +540,10 @@ function Overleaf:replacePdf(temp, file, comments, by_contents)
     end
     os.rename(temp, file)
     forgetWords()
-    if comments then self:placeComments(self:notesOf(file, true), comments) end
+    if comments then
+        self:placeComments(self:notesOf(file, true), comments)
+        self:keepImported(self:projectForFile(file), comments)
+    end
     if fresh then
         local data = util.tableDeepCopy(DocSettings:open(file).data)
         data.doc_path = file

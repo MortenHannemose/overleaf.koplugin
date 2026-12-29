@@ -156,7 +156,7 @@ function Widgets.textWindow(title, html, buttons, on_tap)
             end
             parts[i] = part
         end
-        local window = TextViewer:new{ title = title, title_multilines = true,
+        local window = TextViewer:new{ title = title, -- one line, cut off where it does not fit
             show_menu = not Device:isTouchDevice(), -- KOReader 2026.07 needs it to choose buttons with keys
             -- KOReader's margin only beside the text: above and below, it would add
             -- to the space that each section has.
