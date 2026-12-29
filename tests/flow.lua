@@ -296,7 +296,7 @@ p=fresh(); store.account=nil; p.ui.document=nil; check("connect menu, new user: 
 -- Reply and resolve
 -- One's own messages are tapped to edit them.
 local function canEdit(w) return w.text:match("<a href='(edit:%d+)'") end
-local function tapEdit(w,n) local k=0; for uri in w.text:gmatch("<a href='([^']+)'") do k=k+1; if k==(n or 1)*2-1 then local box=w.scroll_widget.htmlbox_widget; return box:onTapText(nil,{pos={x=900,y=k*10+3}}) end end end
+local function tapEdit(w,n) local k=0; for uri in w.text:gmatch("<a href='([^']+)'") do k=k+1; if k==(n or 1) then local box=w.scroll_widget.htmlbox_widget; return box:onTapText(nil,{pos={x=900,y=k*10+3}}) end end end
 local function button(w,text) for _,row in ipairs(w.buttons_table or w.buttons) do for _,b in ipairs(row) do if b.text==text then return b.callback end end end end
 local function thread()
   local q=fresh{reply="ok"}; local list=q.ui.annotation.annotations
@@ -398,9 +398,9 @@ button(last(),"Reply")(); last().typed="yo"; button(last(),"Send")(); check("a n
 local seen=last(); tapEdit(seen); check("asks for the new text", last().kind=="input" and last().input=="yo" and not seen.is_closed)
 last().typed="yes"; button(last(),"Save")(); check("reply changed", changes[1]=="am2yes" and seen.is_closed and last().text:find(">yes<",1,true))
 check("a changed reply: same page", last().position==0.5)
--- Several pages: a tap on the text is for turning the page
+-- Only the name line edits; elsewhere a tap turns the page
 seen=last(); local box=seen.scroll_widget.htmlbox_widget; box.page_count=4; box.page_number=3; local before=#shown
-check("paged: text turns the page", not box:onTapText(nil,{pos={x=9,y=28}}) and #shown==before)
+check("a tap on the text does not edit", not box:onTapText(nil,{pos={x=9,y=28}}) and #shown==before)
 tapEdit(seen); check("paged: the name line edits", last().kind=="input"); last().typed="yo"; button(last(),"Save")(); check("paged: same page", last().position==0.625)
 button(last(),"Reply")(); last().typed="yo"; button(last(),"Send")(); check("after a reply: last page", last().position==1)
 talk.resolved=true; p:showThread("p",talk,true); check("resolved: no editing", not canEdit(last())); talk.resolved=nil

@@ -154,11 +154,10 @@ Send notes** decides when notes are sent:
 The question on closing only comes right after closing, not another day, and you
 are never asked while another book is open.
 
-**After sending:** tap your comment to open its thread. Tap anything you wrote
-there to change it on Overleaf too, or choose **Resolve** when the comment is no
-longer needed. In a thread with several pages, tap the line with your name, as a
-tap on the text turns the page. A suggested edit can be changed
-until it is sent.
+**After sending:** tap your comment to open its thread. Tap the line with your name
+above anything you wrote there to change it on Overleaf too, or choose **Resolve**
+when the comment is no longer needed. A suggested edit can be changed until it is
+sent.
 
 Suggested edits become tracked changes when the project has track changes (a paid
 Overleaf feature), you may edit it, and the passage was matched exactly. Otherwise
