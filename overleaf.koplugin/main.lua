@@ -58,6 +58,7 @@ function Overleaf:init()
         self:addThreadOnTap()
         self:addMenuOnWord()
     end
+    if self.ui.link then self:ignoreLinks() end
     if self.ui.view and self.ui.paging then
         self.ui.view:registerViewModule("overleaf", {
             paintTo = function(_self, bb) self:underlineUnsent(bb) end,
@@ -67,6 +68,17 @@ function Overleaf:init()
         self:offerToSendAfterClose()
         self:autoSend() -- what could not be sent before
     end)
+end
+
+--- Papers are full of links, on every citation and reference, where one wants
+-- to turn the page or open a comment. So in Overleaf PDFs a tap ignores them,
+-- unless the user wants to follow them.
+function Overleaf:ignoreLinks()
+    local link = self.ui.link
+    local original = link.onTap
+    link.onTap = function(...)
+        if self:read("follow_links") or not self:currentProject() then return original(...) end
+    end
 end
 
 -- Gestures ---------------------------------------------------------------------
@@ -125,6 +137,7 @@ end
 -- sending:  "auto", "ask" or "manual", see sending()
 -- update_explained: true once the user was told that an updated PDF starts clean
 -- line_explained: true once the user was told what the line under a note means
+-- follow_links: true to follow the links in Overleaf PDFs on a tap
 -- auto_comments: true to show Overleaf comments on downloaded PDFs
 -- update:   { checked, version }          when a new version was last looked for, and the newest
 -- check_updates: false to look for new versions only when asked
@@ -361,6 +374,15 @@ function Overleaf:settingsMenuItems()
             checked_func = function() return self:read("auto_comments") == true end,
             callback = function()
                 self:save("auto_comments", self:read("auto_comments") ~= true)
+            end,
+        },
+        {
+            text = _("Follow links in Overleaf PDFs"),
+            help_text = _("Whether tapping a citation, reference or web address opens it. When off, such a tap turns the page or opens a comment, as on other text."),
+            enabled_func = function() return G_reader_settings:nilOrTrue("tap_to_follow_links") end,
+            checked_func = function() return self:read("follow_links") == true end,
+            callback = function()
+                self:save("follow_links", self:read("follow_links") ~= true)
             end,
         },
         {

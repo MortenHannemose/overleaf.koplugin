@@ -469,6 +469,10 @@ local did,h=press("lookupDictWord"); check("word: menu in an Overleaf PDF", did=
 check("word: older KOReader", press("lookup")=="menu")
 check("word: other documents", press("lookupDictWord","/x/book.pdf")=="dictionary1")
 check("word: scanned page", press("lookupDictWord",nil,"")=="dictionary1")
+-- Links in Overleaf PDFs are not followed, unless wanted
+q=fresh(); local followed=0; q.ui.link={onTap=function() followed=followed+1 return true end}; q:ignoreLinks()
+check("link ignored", q.ui.link:onTap()==nil and followed==0); store.follow_links=true; check("link followed when wanted", q.ui.link:onTap()==true and followed==1)
+store.follow_links=nil; q.ui.document.file="/x/book.pdf"; check("links in other books", q.ui.link:onTap()==true and followed==2)
 -- Updates
 local offered={version="9.0",tag="v9.0",notes="Faster."}
 local installed; local Up=require("ol/updater"); Up.latest=function() return offered end; Up.install=function(_,r) installed=r.tag; return installed~="v0" or nil,"broken" end

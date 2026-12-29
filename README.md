@@ -127,9 +127,9 @@ PDF, yours included, turn on **Settings → Import comments with each download**
 **Main LaTeX file** chooses which `.tex` file is compiled for this reader, for
 example a single-column version for a small screen. It changes nothing on Overleaf.
 
-**Tip:** papers are full of links that are easy to tap while selecting text. Turn
-off *Tap to follow links* in KOReader under **Settings (gear icon) → Taps and
-gestures → Links**. This applies to all books.
+Papers are full of links that are easy to tap by accident, so a tap does not follow
+them in Overleaf PDFs. To follow them, turn on **Settings → Follow links in Overleaf
+PDFs**.
 
 ## Commenting and suggesting edits
 
