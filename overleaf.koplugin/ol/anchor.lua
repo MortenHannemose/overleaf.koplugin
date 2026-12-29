@@ -170,6 +170,15 @@ for name in ([[label begin end input include includegraphics vspace hspace vskip
     HIDDEN[name] = true
 end
 
+-- Commands without arguments that show nothing.
+local LAYOUT = {}
+for name in ([[centering raggedright raggedleft noindent par toprule midrule bottomrule hline hfill vfill
+    smallskip medskip bigskip newline linebreak pagebreak newpage clearpage cleardoublepage protect relax
+    tiny scriptsize footnotesize small normalsize large Large LARGE huge Huge normalfont bfseries mdseries
+    itshape scshape upshape rmfamily sffamily ttfamily em bf it tt sf sc rm]]):gmatch("%S+") do
+    LAYOUT[name] = true
+end
+
 -- Commands whose first argument does not appear in the text, but the next does.
 local FIRST_HIDDEN = { href = true, hyperref = true, hyperlink = true, hypertarget = true, textcolor = true }
 
@@ -419,6 +428,8 @@ function sourceTokens(source, macros)
                 elseif HIDDEN[name] then
                     -- \newcommand\name{...}: the name comes first.
                     i = skipArguments(source:match("^\\%a+()", after) or after)
+                elseif LAYOUT[name] and not macros[name] then
+                    i, glued = after, false
                 elseif NOTES[name] then
                     addNote(i, after)
                 elseif isReference(name) then
@@ -716,7 +727,7 @@ end
 -- @return { first = byte index, last = byte index, exact = bool,
 --   unique = bool, ambiguous = bool, score = number } or nil when the text cannot be found.
 --   `exact`: the text appears literally; `ambiguous`: it was not clear which
---   of several places near the hinted line is meant
+--   of several places near the hinted line is meant, or that it is this one
 function Anchor.find(source, selection, hint_line, context)
     selection = cleanSelection(selection or "")
     if selection == "" then return nil end
@@ -729,7 +740,7 @@ function Anchor.find(source, selection, hint_line, context)
     local b = #wanted
     if context then addWords(wanted, cleanSelection(context.after or "")) end
 
-    local tokens, aligned = nil, {}
+    local tokens, aligned, fitting = nil, {}, {}
     -- Without a hint this may be the wrong file, so ask for more.
     local least = hint_line and 0.2 or 0.5
     if b >= a then
@@ -737,10 +748,10 @@ function Anchor.find(source, selection, hint_line, context)
         local possible = 0
         for i = 1, #wanted do possible = possible + matchScore(wanted[i]) end
         for _, candidate in ipairs(align(tokens, wanted, a, b)) do
-            if candidate.score >= least * possible then
-                aligned[#aligned + 1] = { first = tokens[candidate.first].first,
-                    last = tokens[candidate.last].last, score = candidate.score }
-            end
+            local place = { first = tokens[candidate.first].first, last = tokens[candidate.last].last,
+                score = candidate.score }
+            if candidate.score >= 0.2 * possible then fitting[#fitting + 1] = place end
+            if candidate.score >= least * possible then aligned[#aligned + 1] = place end
         end
     end
 
@@ -748,7 +759,7 @@ function Anchor.find(source, selection, hint_line, context)
     local literal = findLiteral(source, selection)
     for _, match in ipairs(literal) do
         match.score = 0
-        for _, other in ipairs(aligned) do
+        for _, other in ipairs(fitting) do
             if match.first <= other.last and match.last >= other.first then
                 match.score = math.max(match.score, other.score)
             end
@@ -758,16 +769,40 @@ function Anchor.find(source, selection, hint_line, context)
         if x.score ~= y.score then return x.score > y.score end
         return x.first < y.first
     end)
-    local exact = #literal > 0
-    -- Unless the text around it says that it is somewhere else, where it is
-    -- not literal: "ViT" that a macro wrote, say.
-    if exact and context and aligned[1] and aligned[1].score > literal[1].score + 1 then
-        exact = false
+    --- Whether the PDF shows something of it: not in a comment or a \label.
+    local function isShown(match)
+        for _, token in ipairs(tokens or {}) do
+            if token.first and token.first <= match.last and token.last >= match.first then return true end
+        end
+        return tokens == nil
     end
-    if not exact and #aligned == 0 then return nil end
-    local best, unique, ambiguous = choose(exact and literal or aligned, starts, hint_line)
+    local exact, best, unique, ambiguous
+    while true do
+        exact = #literal > 0
+        -- Unless the text around it says that it is somewhere else, where it is
+        -- not literal: "ViT" that a macro wrote, say.
+        if exact and context and aligned[1] and aligned[1].score > literal[1].score + 1 then
+            exact = false
+        end
+        if not exact and #aligned == 0 then return nil end
+        best, unique, ambiguous = choose(exact and literal or aligned, starts, hint_line)
+        if not exact or best.score > 0 or isShown(best) then break end
+        for i, match in ipairs(literal) do
+            if match == best then table.remove(literal, i) break end
+        end
+    end
     -- One of several citations, say: no guessing.
     if not exact and ambiguous then return nil end
+    -- Nothing around it fits: this may be a word from a figure or the reference
+    -- list that happens to be here too. Unless SyncTeX says that it is here,
+    -- and not in an image.
+    if exact and context and best.score == 0 then
+        local distance = hint_line and math.abs(lineOf(starts, best.first) - hint_line) or math.huge
+        if distance > 3 or distance > 0
+            and source:sub(starts[hint_line] or 1, (starts[hint_line + 1] or 0) - 1):find("\\include%a") then
+            ambiguous = true
+        end
+    end
     return { first = best.first, last = best.last, exact = exact, unique = unique, ambiguous = ambiguous,
         score = best.score }
 end

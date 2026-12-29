@@ -131,7 +131,7 @@ function Feedback:locateUnique(selection, context)
         end
     end
     -- By the same margin as in Anchor.find().
-    if doc and match.unique and match.score > second + 1 then return doc, joined, match end
+    if doc and match.unique and not match.ambiguous and match.score > second + 1 then return doc, joined, match end
 end
 
 --- Works out which file holds the selection and where.
@@ -169,7 +169,9 @@ function Feedback:locate(selection, hint, context)
             local joined, match = self:findIn(doc, selection, nil, context)
             if joined then
                 match.hinted = hint ~= nil
-                match.ambiguous = match.ambiguous or not hint -- see locateUnique()
+                -- Without a hint, see locateUnique(). When the hint is a file that
+                -- is not in the project, the text is from the reference list.
+                match.ambiguous = match.ambiguous or not hinted
                 return doc, joined, match
             end
             if match then return nil, match end -- a network error
