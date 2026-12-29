@@ -363,6 +363,9 @@ result = fb:replace("Intro.", "Start.")
 eq("plain text edit tracked", result.kind, "tracked"); eq("plain text edit", applied(tex, log.ops):sub(1, 6), "Start.")
 fb, log = fakeFeedback(tex)
 eq("no change", fb:replace("Intro.", "Intro.").reason, "it changes nothing but spaces")
+fb, log = fakeFeedback(tex)
+result = fb:replace("Intro.", "Intro 😀.")
+eq("emoji: a comment, not an edit", result.kind == "comment" and log.ops == nil and log.posted, "Suggested replacement: Intro 😀.")
 fb, log = fakeFeedback("same words. same words.")
 eq("ambiguous without hint becomes comment", fb:replace("same words.", "other words.").kind, "comment")
 fb, log = fakeFeedback("same words. same words.")
@@ -470,6 +473,8 @@ for _, quoted in ipairs({ "\\Return $n$", "\\EndFor", "$n \\gets n+1$" }) do
     eq("not sure: " .. quoted, c.page and c.text, nil)
 end
 eq("words in an algorithm", located(algorithm, "each flower", counted).text, "each flower")
+eq("formula in the letters of unicode-math", located("We count visits, where $x$ is the number of bees and $y$ the number of flowers.", "$x$",
+    { "We count visits, where 𝑥is the number of bees and 𝑦the number of flowers." }).text, "𝑥is")
 eq("formula between words", located("The rate $\\lambda$ of insects was high in the tent.", "$\\lambda$", { "The rate λ of insects was high in the tent." }).text, "λ")
 -- Text and a figure that the PDF has far from it; and long comments
 local flowers = "Bees like rewarding flowers.\n\\begin{figure}[b]\\includegraphics{a}\\caption{Visits to round flowers.}\\end{figure}\nThe tent was large and green."
@@ -674,6 +679,13 @@ do
         "Please call a{b$c%d now and then go on.", "call a{b$c%d now")
     both("Chinese, a word per character", "我们提出了一种新的方法来解决问题", "新的方法",
         "我 们 提 出 了 一 种 新 的 方 法 来 解 决 问 题", "新 的 方 法")
+    local chinese = "模型 $f$ 很好。\n我们的方法使用学习模型。这个模型的参数很少，效果好。"
+    local function find(selection, before, after)
+        local m = Anchor.find(chinese, selection, nil, { before = before, after = after })
+        return m and (m.exact and "exact " or "rough ") .. chinese:sub(m.first, m.last) .. chinese:sub(m.last + 1, m.last + 3)
+    end
+    eq("Chinese: not only where a space is beside it", find("模型", "使 用 学 习", "。 这 个"), "exact 模型。")
+    eq("Chinese over two lines", find("参数很 少，效果", "模 型 的", "好 。"), "exact 参数很少，效果好")
     both("Cyrillic capitals", "Здесь \\textsc{Быстрая} модель учится хорошо сегодня.", "модель учится",
         "ЗДЕСЬ БЫСТРАЯ МОДЕЛЬ УЧИТСЯ ХОРОШО СЕГОДНЯ.", "МОДЕЛЬ УЧИТСЯ")
     both("reference before a heading", "This is explained in Section~\\ref{a}.\n\\section{Results of the test}\nHere they are.",

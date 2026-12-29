@@ -203,7 +203,6 @@ and Import Overleaf comments to PDF.
 
 ## Known limitations
 
-- Avoid emoji in suggested edits: in testing, Overleaf stored them as `��`.
 - You can replace a highlighted passage, but not edit the LaTeX source freely.
 - Changing a suggested edit after it was sent does not change it on Overleaf.
 

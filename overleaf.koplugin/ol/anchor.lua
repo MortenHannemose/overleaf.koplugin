@@ -27,6 +27,9 @@ local LIGATURES = {
     ["\194\173"] = "",  -- soft hyphen
 }
 
+-- Chinese and Japanese have no spaces: each character counts as a word.
+local IDEOGRAPH = "[\227-\233][\128-\191][\128-\191]"
+
 --- Cleans up text selected in the PDF.
 local function cleanSelection(text)
     for from, to in pairs(LIGATURES) do
@@ -101,6 +104,10 @@ local function findLiteral(source, selection)
     local needles = { selection }
     -- The PDF may have split a word across lines: "exam- ple".
     local joined = selection:gsub("(%a)%- (%a)", "%1%2")
+    -- And KOReader puts a space at the end of each line, also in Chinese.
+    joined = joined:gsub("([\227-\233\239][\128-\191][\128-\191]) ()", function(character, after)
+        return joined:find("^[\227-\233\239]", after) and character or nil
+    end)
     if joined ~= selection then
         needles[#needles + 1] = joined
     end
@@ -118,7 +125,7 @@ local function findLiteral(source, selection)
             end
             from = first + 1
         end
-        if #whole > 0 then return whole end
+        if #whole > 0 and not needle:find(IDEOGRAPH) then return whole end
         if #candidates > 0 then return candidates end
     end
     return {}
@@ -146,9 +153,6 @@ local function plainLetters(text)
     if not text:find("[\128-\255]") then return text end
     return (text:gsub("[\194-\244][\128-\191]+", PLAIN))
 end
-
--- Chinese and Japanese have no spaces: each character counts as a word.
-local IDEOGRAPH = "[\227-\233][\128-\191][\128-\191]"
 
 -- Commands that are a letter.
 local LETTERS = { o = "o", O = "O", l = "l", L = "L", i = "i", j = "j", ss = "ss", ae = "ae", AE = "AE",
@@ -505,8 +509,22 @@ local tokensOf = rememberLast(function(source)
     return tokens
 end)
 
+-- The letters and digits of formulas in the fonts of unicode-math (U+1D400 to
+-- U+1D7FF), as plain ones: bold, italic, script and so on, one after the other.
+local MATH_LETTERS = {}
+for i = 0, 1023 do
+    local letter = i % 52
+    local plain = i < 676 and string.char(letter < 26 and 65 + letter or 71 + letter)
+        or i >= 974 and tostring((i - 974) % 10) or nil
+    MATH_LETTERS["\240\157" .. string.char(144 + math.floor(i / 64), 128 + i % 64)] = plain
+end
+
 --- Appends the lowercase words of text from the PDF to `list`.
 local function addWords(list, text)
+    -- These, and emoji, stick to the word beside them.
+    text = text:gsub("[\240-\244][\128-\191]+", function(character)
+        return " " .. (MATH_LETTERS[character] or character) .. " "
+    end)
     -- Quotes, dashes, minus and the like are not words.
     text = text:gsub("\226\128[\128-\191]", " "):gsub("\226\136\146", " ")
     -- Arrows and the like (U+2100 to U+2BFF) stick to the word beside them.

@@ -365,12 +365,15 @@ function Feedback:replace(selection, replacement, hint, note, source, context, i
             if inserted ~= "" then
                 ops[#ops + 1] = { p = position, i = inserted }
             end
-            if #ops > 0 then
+            if inserted:find("[\240-\244]") then
+                -- It would become two question marks in the file.
+                reason = "Overleaf cannot keep emoji in LaTeX files"
+            elseif #ops > 0 then
                 local ok, err = self.channel:applyUpdate(doc.id, joined.version, ops, id:sub(1, 18))
                 if not ok then return nil, err end
                 return { kind = "tracked", file = doc.path, doc = doc.id }
             end
-            reason = "it changes nothing but spaces"
+            reason = reason or "it changes nothing but spaces"
         end
         reason = reason or source and "the LaTeX source of the passage has changed since"
             or "the passage could not be matched exactly in the source"
