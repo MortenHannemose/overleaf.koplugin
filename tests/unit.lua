@@ -715,8 +715,16 @@ do
     eq("asked for in one request", #Realtime._splitPackets(posted[1]), 2)
     eq("progress", table.concat(seen, " "), "0 1")
     eq("nothing to ask", #open():joinDocs({}), 0)
-    local _none, why = open('6:::1+[{"message":"no"}]'):joinDocs({ "d1", "d2" })
-    eq("one refused", why, "Overleaf rejected the request: no")
+    local _none, why = open('6:::1+[{"message":"no"}]', '6:::3+[{"message":"no"}]'):joinDocs({ "d1", "d2" })
+    eq("refused twice", why, "Overleaf rejected the request: no")
+    local tries = 0
+    local flaky = open()
+    flaky.callAll = function()
+        tries = tries + 1
+        if tries == 1 then return nil, "Overleaf rejected the request: no" end
+        return { { { "x" }, 1, {}, {} } }
+    end
+    eq("asked once more when refused", flaky:joinDocs({ "d1" })[1].text, "x")
     rt:close(); eq("says goodbye", left, "0::")
 
     -- Whether a change was applied is said after the answer to it

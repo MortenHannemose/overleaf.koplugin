@@ -233,6 +233,10 @@ function Realtime:joinDocs(doc_ids, progress)
     local calls = {}
     for i, doc_id in ipairs(doc_ids) do calls[i] = { doc_id, { encodeRanges = true } } end
     local answers, err = self:callAll("joinDoc", calls, progress)
+    if not answers and err:find("^Overleaf rejected") and not self.closed then
+        -- It sometimes fails for many files at once, and then works.
+        answers, err = self:callAll("joinDoc", calls, progress)
+    end
     if not answers then return nil, err end
     local docs = {}
     for i, answer in ipairs(answers) do
