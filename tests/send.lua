@@ -44,6 +44,7 @@ local modules = {
         return (text:gsub("%%(%d)", function(i) return tostring(values[tonumber(i)]) end))
     end },
     device = { screen = anything() },
+    datastorage = { getDataDir = function() return "." end },
     json = { util = { null = {} } },
     util = { arrayContains = function(list, x)
         for _, v in ipairs(list) do if v == x then return true end end
@@ -68,10 +69,8 @@ function Session:threads()
     return server.threads
 end
 function Session:pdfToSource()
-    if server.compiled then return { file = "main.tex", line = 2 } end
-    return nil, "no place", server.discarded and 404 or nil
+    return nil, "no place"
 end
-function Session:compile() server.compiled = true return { build = "b2" } end
 function Session:postMessage(_project, id, content)
     pause(self)
     server.requests = server.requests + 1
@@ -403,33 +402,12 @@ for steps = 1, 6 do
     eq("deleted after step " .. steps, p.asked, #server.docs[1].ranges.comments)
 end
 
--- A place that needs a compile: in the background, the note waits for it
+-- Two places, and SyncTeX does not know which: sent, and marked as uncertain
 item = note("the model", "Which?", { pos0 = { page = 1, x = 1, y = 1 }, pos1 = { page = 1, x = 2, y = 1 },
     pboxes = { { x = 1, y = 1, w = 1, h = 1 } } })
-other = note("small", "How small?")
-p = startAuto({ item, other }, { doc("main", "First the model is small.\nLater the model is big.\n") })
-server.discarded = true
-local compile
-p.inSubprocess = function(_, action, on_done) compile = function() on_done(action(Session:new())) end end
-p:autoSend(); runAll(p)
-eq("waits for the compile", compile ~= nil and item.overleaf_sent == nil, true)
-eq("without holding up others", other.overleaf_sent ~= nil, true)
-compile(); runAll(p)
-eq("then sent", item.overleaf_sent ~= nil, true)
-eq("to the right place", server.docs[1].ranges.comments[2].op.p, 32)
-
--- Overleaf does not know the place even after compiling: only one compile
-item = note("the model", "Which?", { pos0 = item.pos0, pos1 = item.pos1, pboxes = item.pboxes })
 p = startAuto({ item }, { doc("main", "First the model is small.\nLater the model is big.\n") })
-server.discarded = true
-local compiles = 0
-p.inSubprocess = function(_, _, on_done)
-    compiles = compiles + 1
-    scheduled[#scheduled + 1] = function() on_done({ build = "b2" }) end
-end
 p:autoSend(); runAll(p)
-eq("compiles once", compiles, 1)
-eq("then sent, marked as uncertain", item.overleaf_sent ~= nil and item.overleaf_rough, true)
+eq("sent, marked as uncertain", item.overleaf_sent ~= nil and item.overleaf_rough, true)
 
 -- Changed on Overleaf too, and the user does not want to replace that
 item = note("round flowers", "Which?")

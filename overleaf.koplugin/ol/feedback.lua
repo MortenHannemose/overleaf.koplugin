@@ -143,21 +143,13 @@ end
 
 --- Works out which file holds the selection and where.
 -- Tries the hinted file first, then every LaTeX file in the project.
--- @param hint optional { file = , line = } from SyncTeX, or { later = function }
---   when getting that is slow: it is called only if the text alone does not
---   say where the passage is
---   (it returns the location, nil, or nil + why this has to wait)
+-- @param hint optional { file = , line = } from SyncTeX
 -- @param context optional words around the selection, see Anchor.find()
 -- @return doc, joined document, match -- or nil + message
 function Feedback:locate(selection, hint, context)
-    if not hint or hint.later then
+    if not hint then
         local doc, joined, match = self:locateUnique(selection, context)
         if doc or joined then return doc, joined, match end
-        if hint then
-            local err
-            hint, err = hint.later()
-            if err then return nil, err end
-        end
     end
 
     local hinted, hinted_joined = hint and self:docByPath(hint.file), nil

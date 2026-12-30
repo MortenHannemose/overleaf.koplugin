@@ -12,6 +12,7 @@ No dependency on KOReader's UI.
 local http = require("socket.http")
 local https = require("ssl.https")
 local ltn12 = require("ltn12")
+local SyncTex = require("ol/synctex")
 local util = require("ol/util")
 
 local BASE_URL = "https://www.overleaf.com"
@@ -423,7 +424,8 @@ end
 --- Asks Overleaf to compile the project.
 -- @param main_file optional path of a .tex file to build instead of the
 --   project's main file, for this compile only
--- @return { pdf_url, files_url, size, build, clsi_server } or nil + message
+-- @return { pdf_url, files_url, sync_url, size, build, clsi_server } or nil
+--   + message
 function Session:compile(project_id, main_file)
     local data, err = self:write("POST", "/project/" .. project_id .. "/compile", {
         timeout = 300,
@@ -436,12 +438,14 @@ function Session:compile(project_id, main_file)
         },
     })
     if not data then return nil, err end
-    local pdf, files
+    local pdf, files, sync
     for _, output in ipairs(data.outputFiles or {}) do
         if output.path == "output.pdf" then
             pdf = output
         elseif output.path == "output.fls" then
             files = output
+        elseif output.path == "output.synctex.gz" then
+            sync = output
         end
     end
     if not pdf then
@@ -460,7 +464,9 @@ function Session:compile(project_id, main_file)
     local server = util.isNull(data.clsiServerId) and "" or "?clsiserverid=" .. util.urlEncode(data.clsiServerId)
     return {
         pdf_url = domain .. pdf.url .. server,
-        files_url = files and domain .. files.url .. server,
+        -- Not from the download domain, which refuses the SyncTeX file.
+        files_url = files and self.base_url .. files.url .. server,
+        sync_url = sync and self.base_url .. sync.url .. server,
         size = tonumber(pdf.size), -- bytes, when Overleaf says
         build = pdf.build,
         clsi_server = not util.isNull(data.clsiServerId) and data.clsiServerId or nil,
@@ -471,9 +477,15 @@ end
 -- @return list of paths, or nil when that is not known
 function Session:texFiles(compiled)
     if not compiled.files_url then return nil end
-    local code, body = self:request("GET", compiled.files_url,
-        { timeout = 15, no_cookies = not self:isOwnSite(compiled.files_url) })
+    local code, body = self:request("GET", compiled.files_url, { timeout = 15 })
     return code == 200 and util.texFiles(body) or nil
+end
+
+--- The SyncTeX file of a compile, as SyncTex.open() reads it, or nil.
+function Session:syncTex(compiled)
+    if not compiled.sync_url then return nil end
+    local code, body = self:request("GET", compiled.sync_url, { timeout = 15 })
+    return code == 200 and SyncTex.toZip(body) or nil
 end
 
 --- Downloads a compiled file to disk.
@@ -492,17 +504,15 @@ end
 --- Maps a point on a PDF page back to the LaTeX source (SyncTeX).
 -- @param page 1-based page number; h, v in PDF points from the top-left corner
 -- @param compiled what compile() returned for the PDF being looked at
--- @return { file = "main.tex", line = 12 } or nil + message + HTTP status
---   (the status only when Overleaf answered with an error, e.g. because it
---   discarded the compile)
+-- @return { file = "main.tex", line = 12 } or nil + message
 function Session:pdfToSource(project_id, page, h, v, compiled)
     local query = string.format("page=%d&h=%.2f&v=%.2f&buildId=%s&editorId=%s",
         page, h, v, util.urlEncode(compiled.build), util.uuid())
     if compiled.clsi_server then
         query = query .. "&clsiserverid=" .. util.urlEncode(compiled.clsi_server)
     end
-    local data, err, code = self:requestJson("GET", "/project/" .. project_id .. "/sync/pdf?" .. query)
-    if not data then return nil, err, code end
+    local data, err = self:requestJson("GET", "/project/" .. project_id .. "/sync/pdf?" .. query)
+    if not data then return nil, err end
     local hit = data.code and data.code[1]
     if not hit or util.isNull(hit.file) then
         return nil, "no source location for this spot"
@@ -513,7 +523,9 @@ end
 --- Maps a place in the LaTeX source to the PDF (SyncTeX).
 -- @param line 1-based line number; column 0-based
 -- @return page number and a list of rectangles { x, y, w, h } in PDF points
---   from the top-left corner, or nil + message + HTTP status (as pdfToSource())
+--   from the top-left corner, or nil + message + HTTP status
+--   (the status only when Overleaf answered with an error, e.g. because it
+--   discarded the compile)
 function Session:sourceToPdf(project_id, file, line, column, compiled)
     local query = string.format("file=%s&line=%d&column=%d&buildId=%s&editorId=%s",
         util.urlEncode(file), line, column or 0, util.urlEncode(compiled.build), util.uuid())

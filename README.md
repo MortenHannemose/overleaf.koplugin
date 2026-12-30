@@ -210,7 +210,8 @@ and Import Overleaf comments to PDF.
 
 The PDF and the LaTeX source read differently, so for each note:
 
-1. Overleaf's SyncTeX tells which file and line the highlight came from.
+1. SyncTeX, which is downloaded with the PDF, tells which file and line the highlight
+   came from.
 2. The plugin searches the current source for the highlighted words, allowing for
    line breaks, ligatures, hyphenation and LaTeX commands. Citations, references,
    formulas and your own macros may stand for any words. The words around the
@@ -238,6 +239,7 @@ KOReader:
 - `ol/client.lua`: HTTP endpoints (login check, project list, compile, download, SyncTeX, comments)
 - `ol/realtime.lua`: Overleaf's real-time channel (socket.io 0.9 over HTTP long-polling), used to read and change source text
 - `ol/anchor.lua`: finds PDF text in the LaTeX source
+- `ol/synctex.lua`: which source line a point of the PDF comes from
 - `ol/feedback.lua`: turns notes into comments and edits
 - `ol/comments.lua`: loads existing comments and finds them in the PDF
 - `ol/browser.lua`: how to copy the login cookie in each browser

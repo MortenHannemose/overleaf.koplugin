@@ -5,6 +5,7 @@ Part of the plugin (see main.lua): notes on a PDF, and sending them.
 local logger = require("logger")
 local Blitbuffer = require("ffi/blitbuffer")
 local ConfirmBox = require("ui/widget/confirmbox")
+local DataStorage = require("datastorage")
 local DocSettings = require("docsettings")
 local Event = require("ui/event")
 local InputDialog = require("ui/widget/inputdialog")
@@ -22,6 +23,7 @@ local N_ = _.ngettext
 local Anchor = require("ol/anchor")
 local Feedback = require("ol/feedback")
 local Notes = require("ol/notes")
+local SyncTex = require("ol/synctex")
 local olutil = require("ol/util")
 
 local Widgets = require("ol/app/widgets")
@@ -36,8 +38,6 @@ local ASK_WITHIN = 3600
 
 -- How long automatic sending waits for each answer: the reader waits too.
 local BACKGROUND_TIMEOUT = 8
--- Why a note is not sent yet, see hintFinder().
-local COMPILING = "waiting for Overleaf to compile"
 
 local Overleaf = {}
 
@@ -184,67 +184,36 @@ function Overleaf:contextFinder(file, build)
     end
 end
 
+local function syncTexFile(project_id)
+    return DataStorage:getDataDir() .. "/cache/overleaf/" .. project_id .. ".zip"
+end
+
+--- Keeps the SyncTeX file of a project's PDF.
+-- @param data from Session:syncTex(), or nil to forget that of the last PDF
+function Overleaf:keepSyncTex(project_id, data)
+    local path = syncTexFile(project_id)
+    os.remove(path)
+    if data then
+        util.makePath(ffiutil.dirname(path))
+        util.writeToFile(data, path)
+    end
+end
+
 --- Returns function(item) giving the SyncTeX location { file, line } of a
--- highlight, or nil.
--- SyncTeX lookups need the compile the PDF came from. When Overleaf has
--- discarded it, the answer is { later = function }, which compiles once more
--- (slow for a large project) and gives the location: only for a passage that
--- its text alone does not place (see Feedback:locate()). In the background
--- the note waits for that instead.
+-- highlight, or nil. Without the PDF's SyncTeX file, Overleaf is asked, which
+-- knows it until it discards the compile that the PDF came from.
 function Overleaf:hintFinder(session, project_id, record)
-    local compiled = record.sync or (record.build and { build = record.build, clsi_server = record.clsi_server })
-    local discarded, recompiled = false, false
+    local path = syncTexFile(project_id)
+    local source = lfs.attributes(path, "mode") == "file" and SyncTex.open(path)
     return function(item)
         if item.overleaf_build and item.overleaf_build ~= record.build then
             return nil -- made on an older version of the PDF
         end
         local page, h, v = highlightPoint(item)
-        if not page or not compiled then return nil end
-        if not discarded then
-            local hint, _err, code = session:pdfToSource(project_id, page, h, v, compiled)
-            -- An HTTP error, rather than no place found, means Overleaf has
-            -- discarded the compile.
-            if hint or not code or recompiled then return hint end
-            discarded = true
-        end
-        return { later = function()
-            if session.pause and not self.compiled_apart then
-                self:compileApart(project_id, record.main_file)
-                return nil, COMPILING
-            elseif not recompiled and not session.pause then
-                recompiled = true
-                compiled = session:compile(project_id, record.main_file)
-                discarded = false
-                self:keepCompile(project_id, compiled)
-            end
-            return compiled and session:pdfToSource(project_id, page, h, v, compiled) or nil
-        end }
+        if not page then return nil end
+        if source then return source(page, h, v) end
+        return record.build and session:pdfToSource(project_id, page, h, v, record) or nil
     end
-end
-
---- Uses a new compile for the places of notes until the next download, so
--- that later notes do not each wait for one.
-function Overleaf:keepCompile(project_id, compiled)
-    local projects = self:read("projects") or {}
-    if compiled and projects[project_id] then
-        projects[project_id].sync = { build = compiled.build, clsi_server = compiled.clsi_server }
-        self:save("projects", projects)
-    end
-end
-
---- Compiles without holding up the reader, for the places of notes that are
--- being sent in the background, and then sends those.
-function Overleaf:compileApart(project_id, main_file)
-    if self.compiling then return end
-    self.compiling = {} -- with the notes that wait for it
-    self:inSubprocess(function(session) return session:compile(project_id, main_file) end, function(compiled)
-        self.compiling = nil
-        -- Once for each time the PDF is opened: if that does not give the
-        -- places, compiling again would not either.
-        self.compiled_apart = true
-        self:keepCompile(project_id, compiled)
-        self:autoSend()
-    end, false, 300)
 end
 
 function Overleaf:addHighlightButton()
@@ -712,9 +681,6 @@ function Overleaf:sendEach(notes, pending, send, background, progress)
             if background and not util.arrayContains(notes.annotations, item) then
                 self:onNoteDeleted(item) -- while it was being sent
             end
-        elseif err == COMPILING then
-            done.total = done.total - 1 -- sent once that is done
-            if self.compiling then self.compiling[item] = true end
         elseif err then
             local reason, network = Widgets.reason(err)
             table.insert(done.unsent, { text = item.text, reason = reason })
@@ -888,8 +854,7 @@ end
 function Overleaf:notesToAutoSend()
     local notes = {}
     for _i, item in ipairs(self:pendingNotes()) do
-        if item.overleaf_held ~= item.note and (self.not_accepted or {})[item] ~= item.note
-            and not (self.compiling and self.compiling[item]) then
+        if item.overleaf_held ~= item.note and (self.not_accepted or {})[item] ~= item.note then
             table.insert(notes, item)
         end
     end

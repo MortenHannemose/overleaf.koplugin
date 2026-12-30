@@ -161,6 +161,20 @@ function M.parseCredential(text)
     return nil
 end
 
+--- Where a file is in the project, from its path on Overleaf's compiler.
+-- @return path, or nil when it is not in the project
+function M.projectPath(path)
+    local parts = {}
+    for part in path:gmatch("[^/]+") do
+        if part == ".." then
+            parts[#parts] = nil
+        elseif part ~= "." then
+            parts[#parts + 1] = part
+        end
+    end
+    return table.concat(parts, "/"):match("^compile/(.+)$")
+end
+
 --- The .tex files of the project in LaTeX's list of what it read (.fls).
 -- @return list of paths in the project, or nil when there are none
 function M.texFiles(fls)
@@ -168,15 +182,7 @@ function M.texFiles(fls)
     local files, seen = {}, {}
     for path in fls:gmatch("INPUT ([^\r\n]+%.tex)%f[\r\n%z]") do
         if path:sub(1, 1) ~= "/" then path = folder .. "/" .. path end
-        local parts = {}
-        for part in path:gmatch("[^/]+") do
-            if part == ".." then
-                parts[#parts] = nil
-            elseif part ~= "." then
-                parts[#parts + 1] = part
-            end
-        end
-        path = table.concat(parts, "/"):match("^compile/(.+)$") -- where Overleaf puts the project
+        path = M.projectPath(path)
         if path and not seen[path] then
             seen[path] = true
             files[#files + 1] = path

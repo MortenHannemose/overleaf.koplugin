@@ -340,6 +340,23 @@ channel:handlePacket("2::"); eq("heartbeat answered", sent[#sent], "2::")
 channel:handlePacket('5:::{"name":"connectionRejected","args":[{"message":"no"}]}')
 eq("rejected", channel.closed, true); eq("rejected reason", channel.close_reason, "Overleaf refused the connection: no")
 
+-- SyncTeX: from the file to a line of the source
+do
+    local SyncTex = require("ol/synctex")
+    local gz = "\031\139\008\000\000\000\000\000\004\003\109\143\079\011\194\048\012\197\239\249\020\122\083\040\107\211\177\173\203\213\147\039\005\069\004\241\176\205\042\003\215\013\215\193\068\252\238\214\063\155\138\146\075\120\239\151\151\100\113\054\217\082\175\007\043\125\170\243\210\016\194\212\084\141\037\036\158\149\069\149\031\053\247\120\145\228\198\179\186\125\121\242\237\213\077\202\061\143\215\058\227\201\032\125\048\179\198\222\161\106\183\135\073\105\172\054\150\096\024\195\005\097\131\012\073\176\048\136\020\070\161\160\174\233\021\038\096\132\044\120\026\170\147\201\151\042\022\074\189\184\167\046\161\253\037\225\032\089\212\197\246\226\072\050\069\232\099\016\250\129\236\067\191\040\229\054\183\146\197\063\024\140\093\109\225\138\238\126\121\063\206\023\239\015\254\100\056\224\227\069\055\123\117\099\243\178\182\073\145\030\053\193\013\138\236\146\026\111\001\000\000"
+    local path = os.tmpname()
+    eq("not gzip", SyncTex.toZip("<html>"), nil)
+    local data = SyncTex.toZip(gz)
+    local f = io.open(path, "wb"); f:write(data); f:close()
+    local source = SyncTex.open(path)
+    local function at(...) local s = source(...) return s and s.file .. ":" .. s.line end
+    eq("nearest in the line", at(1, 12, 98), "main.tex:5"); eq("another file", at(1, 95, 98), "sec/a b.tex:7")
+    eq("the smallest box", at(1, 210, 98), "sec/a b.tex:9"); eq("page 12, not 1", at(12, 5, 98), "main.tex:31")
+    eq("beside the text", at(1, 12, 300), nil); eq("no such page", at(2, 12, 98), nil)
+    f = io.open(path, "wb"); f:write("broken"); f:close(); eq("broken file", SyncTex.open(path), nil)
+    os.remove(path)
+end
+
 -- Suggested edits: tracked change or comment
 local Feedback = require("ol/feedback")
 local function fakeFeedback(text, opts)
@@ -556,35 +573,32 @@ c = located("Our long sentence begins on one page and it ends on the next page o
 eq("across pages: marked on the first", c.page .. " " .. c.text, "1 one page and")
 eq("not in this PDF", placed("Our old text is here. This whole new sentence was only added yesterday evening. Then more old text.", "only added yesterday", "Our old text is here. Then more old text."), nil)
 
--- Several files: reading each one once, and asking for the SyncTeX line only when needed
+-- Several files: reading each one once
 local function fakeProject(files)
     local feedback, log = fakeFeedback("")
-    log.reads, log.compiles = 0, 0
+    log.reads = 0
     feedback.docs = {}
     for i, text in ipairs(files) do feedback.docs[i] = { path = "f" .. i .. ".tex", id = i } end
     feedback.channel.joinDoc = function(_c, id) log.reads = log.reads + 1; return { text = files[id], version = 1 } end
-    local slow = { later = function() log.compiles = log.compiles + 1; return { file = "f2.tex", line = 2 } end }
-    return feedback, log, slow
+    return feedback, log
 end
 local files = { "First chapter about birds.", "Second one.\nHere $a_i = 3$ is shown.\nThe quick brown fox jumps.", "Third chapter about fish.", "Old copy: third chapter about fish." }
-local slow
 fb, log = fakeProject(files)
 for _ = 1, 3 do result = fb:comment("zz qq", "n", { file = "f2.tex", line = 2 }) end
 eq("not found goes to the line", result.placement .. result.file, "linef2.tex"); eq("other files read once", log.reads, 6)
-fb, log, slow = fakeProject(files)
-result = fb:comment("quick brown fox", "n", slow)
-eq("found by text alone", result.placement .. result.file, "exactf2.tex"); eq("without compiling", log.compiles, 0)
+fb = fakeProject(files)
+result = fb:comment("quick brown fox", "n")
+eq("found by text alone", result.placement .. result.file, "exactf2.tex")
 files[2] = "Second one.\nHere it changed.\nNew line. The quick brown fox jumps."
-eq("place comes from the current text", select(3, fb:locate("quick brown fox", slow)).first, files[2]:find("quick", 1, true))
-fb, log, slow = fakeProject(files)
-fb:comment("chapter about fish", "n", slow); eq("in two files: asks SyncTeX", log.compiles, 1)
-fb, log, slow = fakeProject(files)
-result = fb:comment("zz qq", "n", slow); eq("nowhere: asks SyncTeX", log.compiles .. result.placement .. result.file, "1linef2.tex")
-fb, log = fakeProject(files)
+eq("place comes from the current text", select(3, fb:locate("quick brown fox")).first, files[2]:find("quick", 1, true))
+fb = fakeProject(files)
+eq("in two files: not sure", fb:comment("chapter about fish", "n").placement, "approximate")
+eq("nowhere", select(2, fb:comment("zz qq", "n")), Feedback.NOT_FOUND)
+fb = fakeProject(files)
 fb.channel.joinDoc = function() return nil, "no network" end
-eq("network error reported", select(2, fb:comment("quick", "n", { later = function() end })), "no network")
-fb, log = fakeProject({ "same words. same words." })
-eq("SyncTeX without an answer does not make it sure", fb:replace("same words.", "other words.", { later = function() end }).kind, "comment")
+eq("network error reported", select(2, fb:comment("quick", "n")), "no network")
+fb = fakeProject({ "same words. same words." })
+eq("not sure: no edit", fb:replace("same words.", "other words.").kind, "comment")
 
 -- Kept connection: reuse, and sending again only when nothing was answered
 local scripts, made = {}, 0

@@ -26,6 +26,7 @@ local ui = { show=function(_,w) shown[#shown+1]=w end, nextTick=function(_,f) f(
 local store
 local registered = {}
 local file_log = {} -- what was renamed, and when KOReader's cache was cleared
+local maps={} -- SyncTeX files
 local own_dir=os.tmpname(); os.remove(own_dir); os.execute("mkdir "..own_dir) -- so that several can run at once
 local mods = {
  ["document/doccache"]={ clear=function() file_log[#file_log+1]="clear" end },
@@ -37,7 +38,7 @@ local mods = {
      if press_stop then dialog.dismiss_callback=function() end; dialog.buttons[1][1].callback(); return false end
      return true, task() end },
  ["ui/widget/container/widgetcontainer"]={ extend=function(_,o) o.__index=o; return o end },
- device={screen=any(),isTouchDevice=function() return true end}, ["ffi/util"]={
+ device={screen=any(),isTouchDevice=function() return true end}, ["ffi/util"]={ dirname=function(f) return f end,
    runInSubProcess=function(f)
      if fork_fails then return false,"no fork" end
      f(1,1)
@@ -55,10 +56,10 @@ local mods = {
      local l={} for uri in o.text:gmatch("<a href='([^']+)'") do l[#l+1]={uri=uri,x0=0,x1=5,y0=#l*10,y1=#l*10+9} end return l end} end}}; return o end },
  ["ui/widget/notification"]={ notify=function(_,text) shown[#shown+1]={kind="brief",text=text} end },
  ["document/pdfdocument"]={ new=function() return new_pdf end },
- ["ui/widget/inputdialog"]={ input_face={size=20}, new=function(_,o) o.kind="input"; o.onShowKeyboard=function() end; o.onCloseKeyboard=function() end; o.getInputText=function() return o.typed end; return o end }, datastorage={ getSettingsDir=function() return own_dir end },
+ ["ui/widget/inputdialog"]={ input_face={size=20}, new=function(_,o) o.kind="input"; o.onShowKeyboard=function() end; o.onCloseKeyboard=function() end; o.getInputText=function() return o.typed end; return o end }, datastorage={ getSettingsDir=function() return own_dir end, getDataDir=function() return own_dir end },
  ["apps/filemanager/filemanagerutil"]={ abbreviate=function(x) return x end },
- ["libs/libkoreader-lfs"]={ attributes=function(f) return not missing[f] and "file" or nil end },
- util={ htmlEscape=function(x) return (x:gsub("[&<>]",{["&"]="&amp;",["<"]="&lt;",[">"]="&gt;"})) end, getSafeFilename=function(x) return x end, cleanupSelectedText=function(x) return x end, arrayContains=function(t,x) for _,v in ipairs(t) do if v==x then return true end end end },
+ ["libs/libkoreader-lfs"]={ attributes=function(f) if f:find("%.zip$") then return maps[f] and "file" end return not missing[f] and "file" or nil end },
+ util={ makePath=function() end, writeToFile=function(data,f) maps[f]=data end, htmlEscape=function(x) return (x:gsub("[&<>]",{["&"]="&amp;",["<"]="&lt;",[">"]="&gt;"})) end, getSafeFilename=function(x) return x end, cleanupSelectedText=function(x) return x end, arrayContains=function(t,x) for _,v in ipairs(t) do if v==x then return true end end end },
  ["ol/client"]={ new=function(_,state)
    local s={state=state,changed=false}
    function s:whoAmI()
@@ -75,6 +76,7 @@ local mods = {
    function s:requestJson() return nil,"offline" end
    function s:compile() if reply=="ok" then return {build="b2",pdf_url="u",size=1} end return nil,"no pdf" end
    function s:download() return true end
+   function s:syncTex() return "map" end
    function s:texFiles() return {"main.tex"} end
    function s:stopCompile() stopped_compiles=stopped_compiles+1; return {} end
    function s:openSharedProject() return nil,"bad link" end
@@ -93,7 +95,7 @@ table.insert(package.searchers or package.loaders, 1, function(n)
   if not n:match("^ol/") then return function() return any() end end
 end)
 local P = dofile(repo.."/overleaf.koplugin/main.lua")
-local function fresh(opts)
+local function fresh(opts) maps={}
   opts=opts or {}; shown={}; reply=opts.reply or "expired"
   store={ account={cookie="a",email="e"}, projects={p={file="/x/a.pdf",name="n"}}, sending=opts.auto and "auto" or "ask", line_explained=true }
   local settings={ readSetting=function(_,k) return store[k] end, saveSetting=function(_,k,v) store[k]=v end,
@@ -522,16 +524,16 @@ p:checkForUpdate(); check("asks before installing", last().kind=="confirm" and i
 offered={version="0.1",tag="v0.1",notes=""}; p=fresh(); p:checkForUpdate(); check("newest already", last().text:find("newest version",1,true))
 -- Nothing connected
 p=fresh(); store.account=nil; local paired; p.pair=function() paired=true end; p:showProjects(); last().ok_callback(); check("offers to connect", paired)
--- SyncTeX: compiles again only when asked to, and once
-p=fresh{reply="ok"}; store.projects.p.build="b1"
-local compiles, asked=0,0
-local sync={ pdfToSource=function(_,_p,_pg,_h,_v,c) asked=asked+1; if c.build=="b1" then return nil,"gone",404 end return {file="a.tex",line=7} end,
-  compile=function() compiles=compiles+1; return {build="b2"} end }
-local hintFor=p:hintFinder(sync,"p",store.projects.p); local spot={page=1,pos0={x=1,y=1}}
-local h1,h2=hintFor(spot),hintFor(spot)
-check("discarded compile: no new one yet", h1.later and h2.later and compiles==0 and asked==1)
-check("compiles when needed", h1.later().line==7 and h2.later().line==7 and compiles==1 and store.projects.p.sync.build=="b2")
-check("then uses it", hintFor(spot).line==7 and compiles==1)
+-- SyncTeX: Overleaf is asked while it has the compile
+p=fresh{reply="ok"}; store.projects.p.build="b1"; local asked,spot=nil,{page=1,pos0={x=1,y=1}}
+local sync={ pdfToSource=function(_,_p,_pg,_h,_v,c) asked=c.build; return {file="a.tex",line=7} end }
+check("place from Overleaf", p:hintFinder(sync,"p",store.projects.p)(spot).line==7 and asked=="b1")
+-- With the PDF's own SyncTeX file, Overleaf is not asked
+do local T=require("ol/synctex"); local open=T.open; T.open=function(path) return function() return {file=maps[path],line=3} end end
+  p=fresh{reply="ok"}; p.ui.reloadDocument=function() end; p:download("p","n",{asked=true}); asked=nil
+  check("place from the SyncTeX file", p:hintFinder(sync,"p",store.projects.p)(spot).file=="map" and asked==nil)
+  check("not for notes from an older PDF", p:hintFinder(sync,"p",store.projects.p)({page=1,pos0={x=1,y=1},overleaf_build="b0"})==nil)
+  maps={}; T.open=open end
 -- Falling back to the PDF's own text says why
 p=fresh(); pcall(p.suggestEdit, p, {}, "word")
 check("suggest edit says login ended", last().kind=="input" and last().description:find("login has ended",1,true))

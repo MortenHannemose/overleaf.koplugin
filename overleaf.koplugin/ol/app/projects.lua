@@ -485,6 +485,7 @@ function Overleaf:download(project_id, name, opts)
         end
 
         local tex_files = session:texFiles(compiled)
+        local sync = session:syncTex(compiled)
         local included = tex_files and { files = tex_files, time = started }
         local wanted = self:read("auto_comments") == true
         -- Stopping skips the comments but keeps the new PDF.
@@ -500,9 +501,9 @@ function Overleaf:download(project_id, name, opts)
         record.main_file = main_file
         record.build = compiled.build
         record.clsi_server = compiled.clsi_server
-        record.sync = nil -- see hintFinder()
         record.downloaded = started
         record.included = included
+        self:keepSyncTex(project_id, sync)
         projects[project_id] = record
         self:save("projects", projects)
         Trapper:clear()
