@@ -423,7 +423,7 @@ end
 --- Asks Overleaf to compile the project.
 -- @param main_file optional path of a .tex file to build instead of the
 --   project's main file, for this compile only
--- @return { pdf_url, size, build, clsi_server } or nil + message
+-- @return { pdf_url, files_url, size, build, clsi_server } or nil + message
 function Session:compile(project_id, main_file)
     local data, err = self:write("POST", "/project/" .. project_id .. "/compile", {
         timeout = 300,
@@ -436,10 +436,12 @@ function Session:compile(project_id, main_file)
         },
     })
     if not data then return nil, err end
-    local pdf
+    local pdf, files
     for _, output in ipairs(data.outputFiles or {}) do
         if output.path == "output.pdf" then
             pdf = output
+        elseif output.path == "output.fls" then
+            files = output
         end
     end
     if not pdf then
@@ -455,16 +457,23 @@ function Session:compile(project_id, main_file)
     if util.isNull(domain) or domain == "" then
         domain = self.base_url
     end
-    local url = domain .. pdf.url
-    if not util.isNull(data.clsiServerId) then
-        url = url .. "?clsiserverid=" .. util.urlEncode(data.clsiServerId)
-    end
+    local server = util.isNull(data.clsiServerId) and "" or "?clsiserverid=" .. util.urlEncode(data.clsiServerId)
     return {
-        pdf_url = url,
+        pdf_url = domain .. pdf.url .. server,
+        files_url = files and domain .. files.url .. server,
         size = tonumber(pdf.size), -- bytes, when Overleaf says
         build = pdf.build,
         clsi_server = not util.isNull(data.clsiServerId) and data.clsiServerId or nil,
     }
+end
+
+--- The project's .tex files that a compile read, from LaTeX's own list.
+-- @return list of paths, or nil when that is not known
+function Session:texFiles(compiled)
+    if not compiled.files_url then return nil end
+    local code, body = self:request("GET", compiled.files_url,
+        { timeout = 15, no_cookies = not self:isOwnSite(compiled.files_url) })
+    return code == 200 and util.texFiles(body) or nil
 end
 
 --- Downloads a compiled file to disk.

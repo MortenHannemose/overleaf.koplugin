@@ -136,12 +136,13 @@ end
 -- @param file optional: the PDF to find them in, see Comments.locate()
 -- @param compiled optional { build, clsi_server } of this PDF, to ask Overleaf
 --   about comments that searching does not find
+-- @param included optional: what this PDF was made from, see Realtime:docs()
 -- @return list, or nil + message ("cancelled" when stopped)
-function Overleaf:fetchComments(session, project_id, file, compiled)
+function Overleaf:fetchComments(session, project_id, file, compiled, included)
     return self:runStoppable(session, _("Getting comments…"), function(own, report)
         local list, err = Comments.load(own, project_id, function(step, total)
             report(T(_("Getting comments: file %1 of %2…"), step, total))
-        end)
+        end, included)
         if not list or not file then return list, err end
         -- Not through KOReader's registry: that gives the document on the
         -- screen, which reads through the same file handle as this subprocess.
@@ -169,7 +170,7 @@ function Overleaf:loadComments(project_id, file, compiled, retry)
     local message = link and _("Overleaf shows comments only to collaborators, not through a view-only sharing link.")
         or _("Could not load comments: %1")
     local list = self:try(session, key, message, function()
-        return self:fetchComments(session, project_id, file, compiled)
+        return self:fetchComments(session, project_id, file, compiled, file and self:projectRecord(project_id).included)
     end, { retry = not link and retry or nil })
     Trapper:clear()
     return list
@@ -261,7 +262,7 @@ function Overleaf:listComments(project_id, list, open)
         if item then
             comment.page, comment.rects, comment.approximate = item.page, item.pboxes or {}, item.overleaf_approximate
         end
-        comment.not_found = open and not comment.page and comment.quoted ~= ""
+        comment.not_found = open and not comment.page and comment.quoted ~= "" and not comment.left_out
     end
 
     local items = {}
@@ -569,7 +570,9 @@ function Overleaf:threadSections(comment, can_write)
         comment.file, comment.line))
     remark(comment.approximate, _("This was not found in the PDF, so the highlight is only approximate."))
     -- The title may be cut off, and there is no highlight to see the words.
-    remark(comment.not_found, T(_("This is on “%1” in %2, line %3, which was not found in your PDF. It may have been changed, be newer than your PDF, or be in a part that the PDF leaves out."),
+    remark(comment.left_out and comment.quoted ~= "", T(_("This is on “%1” in %2, line %3. That file is not part of your PDF."),
+        Widgets.shorten(comment.quoted, 300), comment.file, comment.line))
+    remark(comment.not_found, T(_("This is on “%1” in %2, line %3, which was not found in your PDF. It may have been changed or commented out, or be newer than your PDF."),
         Widgets.shorten(comment.quoted, 300), comment.file, comment.line))
     remark(comment.rough, _("Your passage could not be placed exactly in the LaTeX source, so on Overleaf this is attached to the closest match or the whole line."))
     remark(comment.resolved, _("This comment was resolved on Overleaf."))

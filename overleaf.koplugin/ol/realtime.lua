@@ -293,7 +293,9 @@ function Realtime:rootDocId()
 end
 
 --- Lists every text document in the project as { path = , id = }.
-function Realtime:docs()
+-- @param included optional { files = , time = }: the .tex files that a PDF was
+--   made from, and when. The others get `left_out`: none of their text is in it.
+function Realtime:docs(included)
     local found = {}
     local function walk(folder, prefix)
         for _, doc in ipairs(folder.docs or {}) do
@@ -306,6 +308,19 @@ function Realtime:docs()
     local root = self.project and self.project.rootFolder and self.project.rootFolder[1]
     if root then
         walk(root, "")
+    end
+    if not included then return found end
+    local read, there = {}, {}
+    for _, path in ipairs(included.files) do read[path] = true end
+    for _, doc in ipairs(found) do there[doc.path] = true end
+    for path in pairs(read) do
+        if not there[path] then return found end -- renamed since: which one is it now?
+    end
+    for _, doc in ipairs(found) do
+        -- An id starts with the time it was made: a newer file may have text
+        -- that was in another one before.
+        local made = tonumber(doc.id:sub(1, 8), 16)
+        doc.left_out = doc.path:find("%.tex$") and not read[doc.path] and made and made < included.time or nil
     end
     return found
 end

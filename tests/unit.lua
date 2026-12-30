@@ -312,6 +312,25 @@ channel:handlePacket('5:::{"name":"joinProjectResponse","args":[{"permissionsLev
 eq("project received", channel:rootDocId(), "d1")
 local docs = channel:docs()
 eq("docs walked", #docs, 2); eq("nested doc path", docs[2].path, "sec/intro.tex")
+-- Which files a PDF was made from
+eq("LaTeX's list of files", table.concat(util.texFiles("PWD /compile/sub\nINPUT /usr/share/x.tex\nINPUT m.tex\nINPUT ./b c.tex\nINPUT b c.tex\n"
+    .. "INPUT ../top.tex\nINPUT fig.pdf\nINPUT /compile/sec/a.tex\nOUTPUT o.tex"), "|"), "sub/m.tex|sub/b c.tex|top.tex|sec/a.tex")
+eq("no list", util.texFiles("PWD /compile\nINPUT /usr/share/x.tex\n"), nil)
+do
+    local function leftOut(files, names)
+        local list = {}
+        for name, made in pairs(names) do list[#list + 1] = { name = name, _id = string.format("%08x", made) .. ("0"):rep(16) } end
+        local rt = setmetatable({ project = { rootFolder = { { docs = list } } } }, Realtime)
+        local out = {}
+        for _, doc in ipairs(rt:docs(files and { files = files, time = 1000 })) do if doc.left_out then out[#out + 1] = doc.path end end
+        table.sort(out)
+        return table.concat(out, " ")
+    end
+    local names = { ["main.tex"] = 10, ["old.tex"] = 20, ["new.tex"] = 2000, ["refs.bib"] = 30 }
+    eq("left out: not newer files or others than .tex", leftOut({ "main.tex" }, names), "old.tex")
+    eq("left out: not known", leftOut(nil, names), "")
+    eq("left out: unsure after a file was renamed", leftOut({ "main.tex", "gone.tex" }, names), "")
+end
 eq("review can comment", channel:canComment(), true); eq("review cannot edit", channel:canEdit(), false)
 eq("track changes", channel:hasTrackChanges(), true)
 channel:handlePacket("6:::3+[null,7]"); eq("ack with data", channel.acks[3][2], 7)
@@ -342,6 +361,20 @@ local function applied(text, ops)
         if op.i then text = text:sub(1, op.p) .. op.i .. text:sub(op.p + 1) end
     end
     return text
+end
+-- An old copy of a section that the PDF leaves out
+do
+    local function placed(left_out, all_files)
+        local fb = fakeFeedback("")
+        fb.docs = { { path = "old.tex", id = "old", left_out = left_out }, { path = "new.tex", id = "new" } }
+        fb.channel.joinDoc = function(_c, id) return { text = id == "old" and "Bees like round flowers." or "Bees like round flowers. More.", version = 1 } end
+        fb.all_files = all_files
+        local doc = fb:locate("round flowers", nil, { before = "Bees like", after = "" })
+        return doc and doc.id
+    end
+    eq("a copy: not known that it is one", placed(nil), "old")
+    eq("a copy that is left out", placed(true), "new")
+    eq("for a note from an older PDF it counts", placed(true, true), "old")
 end
 local tex = "Intro.\nIt is \\emph{very} effective, $x^2$ here.\n"
 local source = { file = "main.tex", line = 2, text = "\\emph{very} effective, $x^2$", before = "Intro.\nIt is ", after = " here.\n" }
@@ -488,6 +521,12 @@ many = table.concat(many, " ")
 c = located(many, many, { many })
 eq("long comment: its beginning", c.text and many:find(c.text, 1, true) == 1 and #c.text > 1400 and #c.text <= 1500, true)
 
+do
+    local comment = { quoted = "round flowers", doc_index = 1, offset = 0, left_out = true }
+    comment.passage = Comments.toFind("Bees like round flowers in the tent.", 11, 23)
+    Comments.locate({ comment }, { pages = 1, words = function() return page("Bees like round flowers in the tent.") end }, function() error("asked") end)
+    eq("not looked for: its file is left out", comment.page, nil)
+end
 -- What reads differently in the PDF, or is not there
 local function placed(source, quoted, ...) return located(source, quoted, { ... }).text end
 eq("accents", placed([[This was shown by Schr\"odinger and Fran\c{c}ois in one paper long ago.]], [[Schr\"odinger]], "This was shown by Schrödinger and François in one paper long ago."), "Schrödinger")

@@ -130,7 +130,8 @@ end
 -- guest:    { cookie, gclb }              anonymous session used for sharing links
 -- links:    { [project_id] = { token, name } }
 -- projects: { [project_id] = { name, file, build, clsi_server, downloaded,
---             main_file, sync } }; sync is a newer compile used for SyncTeX
+--             main_file, included, sync } }; included is what the PDF was made
+--             from (see Realtime:docs()); sync is a newer compile used for SyncTeX
 --             once Overleaf has discarded the PDF's own (see hintFinder())
 -- listing:  { { id, name, updated } ... } last project list seen, for offline use
 -- prompt:   { project_id, file, closed }  unsent notes left when a PDF was closed

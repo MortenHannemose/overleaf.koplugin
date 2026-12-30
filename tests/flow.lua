@@ -75,6 +75,7 @@ local mods = {
    function s:requestJson() return nil,"offline" end
    function s:compile() if reply=="ok" then return {build="b2",pdf_url="u",size=1} end return nil,"no pdf" end
    function s:download() return true end
+   function s:texFiles() return {"main.tex"} end
    function s:stopCompile() stopped_compiles=stopped_compiles+1; return {} end
    function s:openSharedProject() return nil,"bad link" end
    return s end },
@@ -261,6 +262,11 @@ local locate=mods["ol/comments"].locate; mods["ol/comments"].locate=function(lis
 p=fresh{reply="ok"}; p:showComments("p"); check("marked in the list", last().item_table[1].mandatory=="a.tex, line 61")
 last().item_table[1].callback(); check("and in the thread", last().text:find("not found in your PDF",1,true))
 check("with all of the words, as the title is one line", last().text:find("“word” in sec/a.tex, line 61",1,true) and not last().title_multilines)
+last().item_table=nil; store.projects.p.included={files={"main.tex"},time=5}
+do local C,given=mods["ol/comments"],nil; local load=C.load
+  C.load=function(_,_,_,included) given=included; local l=load(); l[1].left_out=true return l end
+  p:showComments("p"); check("told what the PDF was made from", given==store.projects.p.included)
+  last().item_table[1].callback(); check("says that the file is not part of it", last().text:find("“word” in sec/a.tex, line 61. That file is not part of your PDF.",1,true) and not last().text:find("not found",1,true)); C.load=load end
 p.ui.annotation.annotations[2]={drawer="x",text="w",page=7,pboxes={{x=1,y=1,w=1,h=1}},overleaf_thread="t1",overleaf_imported=true,overleaf_sent=1}
 p:showComments("p"); check("page of the imported one", last().item_table[1].mandatory=="p. 7"); mods["ol/comments"].locate=locate
 -- The first PDF: how to comment. Opening one starts a new instance of the plugin.

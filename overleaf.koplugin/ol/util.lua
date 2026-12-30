@@ -161,6 +161,30 @@ function M.parseCredential(text)
     return nil
 end
 
+--- The .tex files of the project in LaTeX's list of what it read (.fls).
+-- @return list of paths in the project, or nil when there are none
+function M.texFiles(fls)
+    local folder = fls:match("^PWD ([^\r\n]+)") or fls:match("\nPWD ([^\r\n]+)") or ""
+    local files, seen = {}, {}
+    for path in fls:gmatch("INPUT ([^\r\n]+%.tex)%f[\r\n%z]") do
+        if path:sub(1, 1) ~= "/" then path = folder .. "/" .. path end
+        local parts = {}
+        for part in path:gmatch("[^/]+") do
+            if part == ".." then
+                parts[#parts] = nil
+            elseif part ~= "." then
+                parts[#parts + 1] = part
+            end
+        end
+        path = table.concat(parts, "/"):match("^compile/(.+)$") -- where Overleaf puts the project
+        if path and not seen[path] then
+            seen[path] = true
+            files[#files + 1] = path
+        end
+    end
+    return files[1] and files or nil
+end
+
 --- Converts an ISO 8601 UTC time such as "2026-11-17T07:40:46.657Z" to
 -- seconds since the epoch.
 function M.parseIsoUtc(text)

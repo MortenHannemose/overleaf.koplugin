@@ -389,7 +389,7 @@ function Overleaf:addNote(highlight)
             local record = self:projectRecord(project_id) or {}
             local hint = self:hintFinder(session, project_id, record)(place)
             if not hint or not (hint.file or ""):match("^output%.%a+$") then return {} end
-            local feedback, err = Feedback:open(session, project_id, true)
+            local feedback, err = Feedback:open(session, project_id, true, record.included)
             if not feedback then return nil, err end
             local _source, why = feedback:source(util.cleanupSelectedText(place.text or ""), hint)
             feedback:close()
@@ -463,7 +463,7 @@ function Overleaf:suggestEdit(highlight, selected)
         progress(_("Getting the LaTeX source…"))
         local record = self:projectRecord(project_id) or {}
         local source, reason
-        local feedback, err = Feedback:open(session, project_id, true)
+        local feedback, err = Feedback:open(session, project_id, true, record.included)
         if feedback then
             local contextFor, closePdf = self:contextFinder(self.ui.document.file)
             source, reason = feedback:source(selected,
@@ -648,14 +648,14 @@ end
 --- Opens what sending needs: the editing channel for new notes, and the list
 -- of comments for changed ones.
 -- @return feedback or false, threads -- or nil + message
-local function openForSending(session, project_id, pending)
+local function openForSending(session, project_id, pending, included)
     local new, edited = false, false
     for _i, item in ipairs(pending) do
         if item.overleaf_sent then edited = true else new = true end
     end
     local feedback, threads, err = false, nil, nil
     if new then
-        feedback, err = Feedback:open(session, project_id)
+        feedback, err = Feedback:open(session, project_id, false, included)
         if not feedback then return nil, err end
     end
     if edited then
@@ -812,7 +812,7 @@ function Overleaf:sendNotes(project_id, on_done, background)
         progress(_("Connecting to Overleaf…"))
         local feedback, threads
         local ready = self:try(session, "account", _("Could not send notes: %1"), function()
-            feedback, threads = openForSending(session, project_id, pending)
+            feedback, threads = openForSending(session, project_id, pending, record.included)
             return feedback ~= nil, threads -- or the message
         end, { background = background, retry = retry })
         if not ready then return end
@@ -823,6 +823,8 @@ function Overleaf:sendNotes(project_id, on_done, background)
             if item.overleaf_sent then
                 return self:sendEdit(session, project_id, threads, item, note, background)
             end
+            -- A note from an older PDF may be on what this one leaves out.
+            feedback.all_files = item.overleaf_build ~= nil and item.overleaf_build ~= record.build
             return sendNew(feedback, item, hintFor, contextFor)
         end, background, progress)
         closePdf()

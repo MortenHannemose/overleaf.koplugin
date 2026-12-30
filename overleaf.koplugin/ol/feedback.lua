@@ -21,7 +21,9 @@ Feedback.UNCLEAR = "the same words are there more than once"
 
 --- @param session a logged-in Session, or any session when `read_only`
 -- @param read_only only locate passages (see where()); works with sharing links
-function Feedback:open(session, project_id, read_only)
+-- @param included optional: what the PDF was made from, see Realtime:docs().
+--   Passages are not looked for in other files, unless `all_files` is set.
+function Feedback:open(session, project_id, read_only, included)
     local channel, err = Realtime:connect(session, project_id)
     if not channel then return nil, err end
     if not read_only and not channel:canComment() then
@@ -32,7 +34,7 @@ function Feedback:open(session, project_id, read_only)
     o.session = session
     o.project_id = project_id
     o.channel = channel
-    o.docs = channel:docs()
+    o.docs = channel:docs(included)
     o.texts = {} -- by document id: its text when last read, see findIn()
     return o
 end
@@ -109,6 +111,11 @@ function Feedback:findIn(doc, selection, line, context)
     if match then return joined, match end
 end
 
+--- Whether a passage from the PDF can be in a document.
+function Feedback:mayHold(doc)
+    return doc.path:match("%.tex$") and (self.all_files or not doc.left_out)
+end
+
 --- Finds the only place in the project where the selection can be; or where
 -- the words around it fit clearly better than anywhere else.
 -- @return doc, joined document, match -- or nil (+ message on a network error)
@@ -116,7 +123,7 @@ function Feedback:locateUnique(selection, context)
     local doc, joined, match
     local second = -math.huge -- the next best score
     for _, other in ipairs(self.docs) do
-        if other.path:match("%.tex$") then
+        if self:mayHold(other) then
             local found, result = self:findIn(other, selection, nil, context)
             if not found and result then return nil, result end
             if found then
@@ -165,7 +172,7 @@ function Feedback:locate(selection, hint, context)
         end
     end
     for _, doc in ipairs(self.docs) do
-        if doc ~= hinted and doc.path:match("%.tex$") then
+        if doc ~= hinted and self:mayHold(doc) then
             local joined, match = self:findIn(doc, selection, nil, context)
             if joined then
                 match.hinted = hint ~= nil
