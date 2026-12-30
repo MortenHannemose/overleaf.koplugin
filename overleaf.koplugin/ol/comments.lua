@@ -24,8 +24,9 @@ end
 Comments._lineAndColumn = lineAndColumn
 
 --- @param progress optional function(step, total) called while the files are read
--- @param included optional, see Realtime:docs()
--- @return list of { thread_id, doc_id, file, line, quoted, thread, passage, left_out },
+-- @param included optional, see Realtime:docs(): leaves out the comments in
+--   files that the PDF was not made from
+-- @return list of { thread_id, doc_id, file, line, quoted, thread, passage },
 --   sorted by position in the source, or nil + message
 function Comments.load(session, project_id, progress, included)
     local threads, err = session:threads(project_id)
@@ -37,7 +38,10 @@ function Comments.load(session, project_id, progress, included)
 
     -- Only files with open comments need reading. One request says which;
     -- if it fails, every file is read.
-    local docs = channel:docs(included)
+    local docs = {}
+    for _, doc in ipairs(channel:docs(included)) do
+        if not doc.left_out then docs[#docs + 1] = doc end
+    end
     local ranges = session:ranges(project_id)
     if ranges then
         local has_comments = {}
@@ -77,7 +81,6 @@ function Comments.load(session, project_id, progress, included)
                     doc_id = doc.id,
                     doc_index = doc_index,
                     file = doc.path,
-                    left_out = doc.left_out,
                     line = line,
                     column = column,
                     offset = op.p or 0,
@@ -369,7 +372,7 @@ function Comments.locate(list, pdf, ask, progress)
     end
     for index, comment in ipairs(list) do
         if progress then progress(index, #list) end
-        if comment.quoted ~= "" and not comment.left_out and not mark(comment) and ask then
+        if comment.quoted ~= "" and not mark(comment) and ask then
             local page, rects, code = ask(comment)
             if page and page <= pdf.pages then
                 -- What is on several pages, such as a caption in the list of

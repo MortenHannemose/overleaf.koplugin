@@ -362,6 +362,25 @@ local function applied(text, ops)
     end
     return text
 end
+-- Comments in files that the PDF leaves out are not even read
+do
+    local connect, asked = Realtime.connect, nil
+    Realtime.connect = function()
+        return { docs = function(_c, included) return { { path = "a.tex", id = "a" }, { path = "old.tex", id = "old", left_out = included ~= nil or nil } } end,
+            joinDocs = function(_c, ids)
+                asked = table.concat(ids, " ")
+                local texts = {}
+                for i, id in ipairs(ids) do texts[i] = { text = "Some words.", ranges = { comments = { { op = { p = 5, c = "words", t = id } } } } } end
+                return texts
+            end, close = function() end }
+    end
+    local function thread(id) return { messages = { { content = id } } } end
+    local session = { threads = function() return { a = thread("a"), old = thread("old") } end, ranges = function() end }
+    eq("all comments", #Comments.load(session, "p"), 2)
+    local list = Comments.load(session, "p", nil, { files = { "a.tex" }, time = 1 })
+    eq("only those of the PDF's files", #list == 1 and list[1].file .. " " .. asked, "a.tex a")
+    Realtime.connect = connect
+end
 -- An old copy of a section that the PDF leaves out
 do
     local function placed(left_out, all_files)
@@ -521,12 +540,6 @@ many = table.concat(many, " ")
 c = located(many, many, { many })
 eq("long comment: its beginning", c.text and many:find(c.text, 1, true) == 1 and #c.text > 1400 and #c.text <= 1500, true)
 
-do
-    local comment = { quoted = "round flowers", doc_index = 1, offset = 0, left_out = true }
-    comment.passage = Comments.toFind("Bees like round flowers in the tent.", 11, 23)
-    Comments.locate({ comment }, { pages = 1, words = function() return page("Bees like round flowers in the tent.") end }, function() error("asked") end)
-    eq("not looked for: its file is left out", comment.page, nil)
-end
 -- What reads differently in the PDF, or is not there
 local function placed(source, quoted, ...) return located(source, quoted, { ... }).text end
 eq("accents", placed([[This was shown by Schr\"odinger and Fran\c{c}ois in one paper long ago.]], [[Schr\"odinger]], "This was shown by Schrödinger and François in one paper long ago."), "Schrödinger")

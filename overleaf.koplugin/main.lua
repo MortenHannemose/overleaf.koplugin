@@ -168,7 +168,8 @@ end
 --                         itself again until it changes
 --   overleaf_imported     a collaborator's comment shown from Overleaf
 --   overleaf_rough        true when the note is not on exactly these words on Overleaf
---   overleaf_approximate  true when only its line's place in the PDF is known
+--   overleaf_approximate  the words it is on, when only about where these are in
+--                         the PDF is known (true in versions before 0.2.10)
 
 function Overleaf:read(key)
     return self.settings:readSetting(key)
@@ -282,7 +283,7 @@ function Overleaf:menuItems()
                 sub_item_table = {
                     {
                         text = _("List comments"),
-                        help_text = _("All open comments of the project. Tap one to reply, resolve or go to its page."),
+                        help_text = _("The open comments on this PDF, as they are on Overleaf now. Tap one to read all of it or go to its page."),
                         callback = function() self:showComments(project_id) end,
                     },
                     {

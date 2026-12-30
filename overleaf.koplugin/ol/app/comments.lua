@@ -108,7 +108,7 @@ function Overleaf:placeComments(notes, list)
                 overleaf_sent = os.time(), -- never send it back
                 overleaf_thread = comment.thread_id,
                 overleaf_doc = comment.doc_id,
-                overleaf_approximate = comment.approximate,
+                overleaf_approximate = comment.approximate and comment.quoted,
             }
             if self:isOwn(messages[1]) then
                 -- Without the line Feedback:comment() may have put in front.
@@ -189,7 +189,7 @@ function Overleaf:getComments(project_id)
         local shown, missed, deleted = self:placeComments(self:notesOf(record.file), list)
         self:keepImported(project_id, list)
         if #list == 0 then
-            notify(_("This project has no open comments."))
+            notify(_("There are no open comments on this PDF."))
             return
         end
         -- The rest can be seen on the page; this helps when it has none.
@@ -248,7 +248,7 @@ end
 -- @param open whether the project's PDF is the one open
 function Overleaf:listComments(project_id, list, open)
     if #list == 0 then
-        notify(_("This project has no open comments."))
+        notify(_("There are no open comments on this PDF."))
         return
     end
 
@@ -262,7 +262,7 @@ function Overleaf:listComments(project_id, list, open)
         if item then
             comment.page, comment.rects, comment.approximate = item.page, item.pboxes or {}, item.overleaf_approximate
         end
-        comment.not_found = open and not comment.page and comment.quoted ~= "" and not comment.left_out
+        comment.not_found = open and not comment.page and comment.quoted ~= ""
     end
 
     local items = {}
@@ -452,6 +452,7 @@ function Overleaf:showImported(project_id, item)
             doc_id = item.overleaf_doc,
             resolved = item.overleaf_resolved,
             approximate = item.overleaf_approximate,
+            on = type(item.overleaf_approximate) == "string" and item.overleaf_approximate or nil,
             rough = item.overleaf_rough,
             edit = edit,
         }
@@ -568,12 +569,11 @@ function Overleaf:threadSections(comment, can_write)
     end
     remark(comment.quoted == "", T(_("The text this comment is on has been deleted on Overleaf. It was in %1, line %2."),
         comment.file, comment.line))
-    remark(comment.approximate, _("This was not found in the PDF, so the highlight is only approximate."))
-    -- The title may be cut off, and there is no highlight to see the words.
-    remark(comment.left_out and comment.quoted ~= "", T(_("This is on “%1” in %2, line %3. That file is not part of your PDF."),
-        Widgets.shorten(comment.quoted, 300), comment.file, comment.line))
+    -- The title may be cut off, and these words cannot be seen on the page.
+    local words = Widgets.shorten(comment.on or comment.quoted, 300)
+    remark(comment.approximate, T(_("“%1” was not found in the PDF, so the highlight is only approximate."), words))
     remark(comment.not_found, T(_("This is on “%1” in %2, line %3, which was not found in your PDF. It may have been changed or commented out, or be newer than your PDF."),
-        Widgets.shorten(comment.quoted, 300), comment.file, comment.line))
+        words, comment.file, comment.line))
     remark(comment.rough, _("Your passage could not be placed exactly in the LaTeX source, so on Overleaf this is attached to the closest match or the whole line."))
     remark(comment.resolved, _("This comment was resolved on Overleaf."))
     return parts

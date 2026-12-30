@@ -169,7 +169,7 @@ the source without track changes.
 Tap a comment on the PDF to see its thread, reply or resolve it. This works for
 your own sent comments and for those of others.
 
-- **Comments → List comments** shows all open comments as they are on Overleaf
+- **Comments → List comments** shows the open comments as they are on Overleaf
   now, and can take you to their pages. Those whose words are not in your PDF are
   at the top, with their file and line. At the end are those on text that has
   been deleted on Overleaf.
@@ -220,6 +220,11 @@ The PDF and the LaTeX source read differently, so for each note:
 
 The search uses the source as it is now, so notes also land correctly when others
 have changed the file since your PDF was made.
+
+LaTeX lists the files it reads, so the plugin knows which `.tex` files your PDF was
+made from. It ignores the others, such as an old copy of a section: your passages are
+not looked for there, and comments there are not listed. Files newer than the PDF do
+count.
 
 Importing works the other way around: the plugin searches the PDF for the
 commented words, and asks Overleaf only about those it does not find. Then the

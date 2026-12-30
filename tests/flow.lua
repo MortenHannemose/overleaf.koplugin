@@ -243,6 +243,12 @@ do local C=mods["ol/comments"]; local load,loads=C.load,0; C.load=function(...) 
   import(); store.projects.p.file="/x/other.pdf"; check("with another PDF open: live", count(list)==1); store.projects.p.file="/x/a.pdf"
   import(); check("another project: live", count(function() p:showComments("q") end)==1)
   C.load=load; os.time=time end
+-- An approximate highlight: the window says which words it is on, not those marked
+do p=fresh{reply="ok"}; p.ui.annotation.addItem=function(a,x) table.insert(a.annotations,x) end
+  local function about(quoted) return {thread_id="t9",doc_id="d1",file="a.tex",line=1,quoted=quoted,text="Figure 1: Bees",page=1,rects={{x=1,y=1,w=1,h=1}},approximate=true,thread={messages={{content="hi"}}}} end
+  p:placeComments(p:notesOf("/x/a.pdf"),{about("\\includegraphics{bees}")})
+  local items=p.ui.annotation.annotations; p:showImported("p",items[#items])
+  check("approximate: says which words", last().text:find("“\\includegraphics{bees}” was not found in the PDF",1,true)) end
 -- A project one can only read: no answering or resolving
 do p=fresh{reply="ok"}; store.listing={{id="p",name="n",access="readOnly"}}
   local function buttons() local t={}; for _,row in ipairs(last().buttons_table or last().buttons) do for _,b in ipairs(row) do t[#t+1]=b.text end end return table.concat(t,", ") end
@@ -262,11 +268,9 @@ local locate=mods["ol/comments"].locate; mods["ol/comments"].locate=function(lis
 p=fresh{reply="ok"}; p:showComments("p"); check("marked in the list", last().item_table[1].mandatory=="a.tex, line 61")
 last().item_table[1].callback(); check("and in the thread", last().text:find("not found in your PDF",1,true))
 check("with all of the words, as the title is one line", last().text:find("“word” in sec/a.tex, line 61",1,true) and not last().title_multilines)
-last().item_table=nil; store.projects.p.included={files={"main.tex"},time=5}
-do local C,given=mods["ol/comments"],nil; local load=C.load
-  C.load=function(_,_,_,included) given=included; local l=load(); l[1].left_out=true return l end
-  p:showComments("p"); check("told what the PDF was made from", given==store.projects.p.included)
-  last().item_table[1].callback(); check("says that the file is not part of it", last().text:find("“word” in sec/a.tex, line 61. That file is not part of your PDF.",1,true) and not last().text:find("not found",1,true)); C.load=load end
+store.projects.p.included={files={"main.tex"},time=5}
+do local C,given=mods["ol/comments"],nil; local load=C.load; C.load=function(_,_,_,included) given=included; return load() end
+  p:showComments("p"); check("told what the PDF was made from", given==store.projects.p.included); C.load=load end
 p.ui.annotation.annotations[2]={drawer="x",text="w",page=7,pboxes={{x=1,y=1,w=1,h=1}},overleaf_thread="t1",overleaf_imported=true,overleaf_sent=1}
 p:showComments("p"); check("page of the imported one", last().item_table[1].mandatory=="p. 7"); mods["ol/comments"].locate=locate
 -- The first PDF: how to comment. Opening one starts a new instance of the plugin.
@@ -443,7 +447,7 @@ check("in the Tools menu once", table.concat(mods["ui/elements/reader_menu_order
 p=fresh(); store.account.email="me"; local meUser={email="me",first_name="Morten",last_name="H"}; local ann={email="ann",first_name="Ann",last_name="B"}
 check("own name", p:authorName{user=meUser}=="You" and p:authorName{user=ann}=="Ann B" and p:authorName({user=ann},true)=="Ann")
 p.projectSession=function() return {state={}},"account" end; p.loadComments=function() return {} end; p.ui.document.file="/x/a.pdf"
-p:getComments("p"); check("nothing to import", last().text=="This project has no open comments.")
+p:getComments("p"); check("nothing to import", last().text=="There are no open comments on this PDF.")
 local W=require("ol/app/widgets"); check("network error in words", W.reason("network error: timeout")=="Overleaf did not answer" and W.reason("HTTP 500")=="HTTP 500")
 p:reportFailure({state={},expired=false,whoAmI=function() end},"account","Could not send notes: %1","network error: timeout"); check("and what to do", last().text=="Could not send notes: Overleaf did not answer. Check the Wi-Fi and try again.")
 p.loadComments=function() return {{},{}} end; local place={2,0}; p.placeComments=function() return place[1],place[2],place[3] or 0 end; shown={}
